@@ -1,20 +1,31 @@
 # ChatGPT to Codex
 
-Restore a ChatGPT export into a local Codex desktop project, with a separate resumable thread for each conversation. This experimental community skill supports macOS, Python 3.11+ and the Codex CLI. Python dependencies are limited to the standard library.
+Restore a ChatGPT export into a local Codex desktop project, with a separate resumable thread for each conversation. This experimental community skill requires the native Codex CLI and either Windows x64 with Python 3.13+ or macOS with Python 3.11+. Python dependencies are limited to the standard library.
 
 ## Install
 
 Paste this into Codex.
 
 ```text
-$skill-installer Install https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.1.0/skills/chatgpt-to-codex
+$skill-installer Install https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.2.0/skills/chatgpt-to-codex
 ```
 
 Start a new chat after installation. Restart Codex if the skill is missing. Check compatibility with a synthetic local import before using a personal archive.
 
+On Windows, use native PowerShell and a new local folder. Use the Python launcher for your installed version. Avoid mixing WSL and Windows paths.
+
+```powershell
+$CodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
+py -3.13 "$CodexHome\skills\chatgpt-to-codex\scripts\restore.py" probe
+```
+
+On macOS run the following command.
+
 ```sh
 python3 "${CODEX_HOME:-$HOME/.codex}/skills/chatgpt-to-codex/scripts/restore.py" probe
 ```
+
+Alternatively, extract the [standalone skill ZIP](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/tag/v0.2.0) under the skills folder in your Codex home. Check that `skills/chatgpt-to-codex/SKILL.md` exists. Back up a previous installation before replacing it.
 
 ## Use
 

@@ -2,29 +2,65 @@
 
 将本地 ChatGPT 导出包恢复为 Codex 桌面项目。每个会话单独显示，可以从原来的问答继续聊。支持 ZIP、解压目录和 `conversations.json`，保留附件、分支文本和语音转写。
 
-**macOS · Python 3.11+ · Codex CLI · MIT**　[English guide](docs/english.md) · [测试记录](docs/validation.md)
+**Windows · macOS · Codex CLI · MIT**　[English guide](docs/english.md) · [测试记录](docs/validation.md)
 
 这是社区维护的实验性 Skill，依赖本地 Codex 的分页历史格式。正式导入会在当前账号新增本地会话。请保留原始导出，升级 Codex 后先运行兼容性检查。
 
+## 环境要求
+
+| 系统 | Python | Codex |
+| --- | --- | --- |
+| Windows x64 | 3.13 或更高版本 | Windows 原生 Codex CLI 和桌面端 |
+| macOS | 3.11 或更高版本 | macOS Codex CLI 和桌面端 |
+
+Windows 使用本机 PowerShell 和本地磁盘路径。首次恢复请让工具创建新目录，以便设置私有权限。不要把 WSL 的会话目录和 Windows 的会话目录混用。
+
 ## 安装
 
-将下面整行发给 Codex。安装固定版本 **v0.1.0**，无需下载整个仓库。
+将下面整行发给 Codex。安装固定版本 **v0.2.0**，无需下载整个仓库。
 
 ```text
-$skill-installer 请安装 https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.1.0/skills/chatgpt-to-codex
+$skill-installer 请安装 https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.2.0/skills/chatgpt-to-codex
 ```
 
 安装完成后，在新对话输入 `$chatgpt-to-codex`。如果未出现，重启 Codex。Skill 脚本只依赖 Python 标准库。
 
+### Windows 安装检查
+
+在 PowerShell 中运行以下命令。示例使用 Python 3.13。如已安装 3.14，改用 `py -3.14`。也可以使用指向受支持版本的 `python`。
+
+```powershell
+py -3.13 --version
+codex.cmd --version
+$CodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
+$Restore = Join-Path $CodexHome 'skills\chatgpt-to-codex\scripts\restore.py'
+py -3.13 "$Restore" probe
+```
+
+如果使用独立的 `codex.exe`，将版本检查替换为 `codex.exe --version`。若已安装 Node.js 但找不到 Codex CLI，可运行 `npm.cmd install -g @openai/codex`，然后重新打开终端。
+
+看到 `"probe":"ok"` 后，先把这句发给 Codex，将路径替换为你的实际路径。
+
+```text
+$chatgpt-to-codex 请预览 D:\下载\chatgpt-export.zip，目标为 D:\资料\ChatGPT-History。只查看数量与异常，暂不导入。
+```
+
 <details>
-<summary>从终端安装并检查</summary>
+<summary>Windows 手动安装</summary>
+
+可从 [Releases](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/tag/v0.2.0) 下载独立的 Skill ZIP，解压至 `%USERPROFILE%\.codex\skills`。如果已设置 CODEX_HOME，请使用其下的 skills 目录。确认文件路径是 `skills\chatgpt-to-codex\SKILL.md`，避免多套一层。更新时先备份旧目录，不要覆盖本地修改。重启 Codex 后再检查。
+
+</details>
+
+<details>
+<summary>macOS 从终端安装并检查</summary>
 
 如果本机已有 Codex 的内置 Skill Installer，可以直接运行以下命令。已有同名目录时安装器会停止，请先确认原有版本和本地改动。
 
 ```sh
 H="${CODEX_HOME:-$HOME/.codex}"
 python3 "$H/skills/.system/skill-installer/scripts/install-skill-from-github.py" \
-  --repo Shallow-dusty/chatgpt-to-codex --ref v0.1.0 --path skills/chatgpt-to-codex
+  --repo Shallow-dusty/chatgpt-to-codex --ref v0.2.0 --path skills/chatgpt-to-codex
 python3 "$H/skills/chatgpt-to-codex/scripts/restore.py" probe
 ```
 
@@ -42,7 +78,7 @@ python3 "$H/skills/chatgpt-to-codex/scripts/restore.py" probe
 $chatgpt-to-codex 请预览 ~/Downloads/chatgpt-export.zip，目标目录是 ~/Documents/ChatGPT-History。只统计，不写入。
 ```
 
-**正式恢复**，指定一个尚不存在的私有目录。目录名会作为新项目名。
+**正式恢复**，指定一个尚不存在的私有目录。目录名会作为新项目名。若客户端不支持自动打开目录，在桌面端手动添加准备好的目录，随后继续相同的恢复任务。
 
 ```text
 $chatgpt-to-codex 将 ~/Downloads/chatgpt-export.zip 恢复到 ~/Documents/ChatGPT-History。按原问答逐轮恢复，完成后核对桌面项目归属并告诉我批次 ID。
@@ -52,14 +88,14 @@ $chatgpt-to-codex 将 ~/Downloads/chatgpt-export.zip 恢复到 ~/Documents/ChatG
 
 ## 兼容性与撤销
 
-- 要求 `python3 --version` 至少为 3.11，且终端可运行 `codex --version`。已测试版本见[测试记录](docs/validation.md)。Codex 内部格式可能随版本变化。
+- Python 和 Codex CLI 版本见上表。已测试版本见[测试记录](docs/validation.md)。Codex 内部格式可能随版本变化。
 - 正式导入需要桌面端提供本地项目管理工具和当前账号信息。独立 CLI 可执行隔离导入及验证。桌面归属单独核对。
 - 重跑时跳过相同记录。要撤销时，把目标路径和导入时的批次 ID 告诉 Skill，先预览。已发生变化的会话会受保护，撤销保留项目目录和备份。
 - 反馈问题时请提供系统版本、Codex 版本和脱敏报错，请勿提交导出文件、会话原文、邮箱、密钥或本地数据库。
 
 ## 从源码测试
 
-在仓库根目录运行以下命令。测试使用临时工作区和合成消息，模拟续聊只连接本机回环地址。
+在仓库根目录运行以下命令。Windows 可执行 `py -3.13 -m unittest discover -s tests -v`。测试使用临时工作区和合成消息，模拟续聊只连接本机回环地址。
 
 ```sh
 R=skills/chatgpt-to-codex/scripts/restore.py
