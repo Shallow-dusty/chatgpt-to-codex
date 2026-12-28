@@ -7,6 +7,7 @@ import threading
 import time
 import unittest
 from collections import Counter
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -84,10 +85,14 @@ class Continuation(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as td,
             ThreadingHTTPServer(("127.0.0.1", 0), Loopback) as api,
+            ExitStack() as cleanup,
         ):
             api.recorded = []
-            threading.Thread(target=api.serve_forever, daemon=True).start()
-            self.addCleanup(api.shutdown)
+            worker = threading.Thread(target=api.serve_forever, daemon=True)
+            worker.start()
+            # Stop serving before closing the socket (WinError 10038).
+            cleanup.callback(worker.join)
+            cleanup.callback(api.shutdown)
             home = Path(td).resolve()
             (home / "config.toml").write_text(
                 f'model_provider="local"\n[model_providers.local]\nname="local"\nbase_url="http://127.0.0.1:{api.server_port}/v1"\nwire_api="responses"\n'
