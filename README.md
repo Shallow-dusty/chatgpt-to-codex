@@ -17,27 +17,28 @@ Windows 使用本机 PowerShell 和本地磁盘路径。首次恢复请让工具
 
 ## 安装
 
-将下面整行发给 Codex。安装固定版本 **v0.2.0**，无需下载整个仓库。
+将下面整行发给 Codex。安装固定版本 **v0.2.1**，无需下载整个仓库。
 
 ```text
-$skill-installer 请安装 https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.2.0/skills/chatgpt-to-codex
+$skill-installer 请安装 https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.2.1/skills/chatgpt-to-codex
 ```
 
 安装完成后，在新对话输入 `$chatgpt-to-codex`。如果未出现，重启 Codex。Skill 脚本只依赖 Python 标准库。
 
 ### Windows 安装检查
 
-在 PowerShell 中运行以下命令。示例使用 Python 3.13。如已安装 3.14，改用 `py -3.14`。也可以使用指向受支持版本的 `python`。
+在 **Windows PowerShell 5.1 或 PowerShell 7** 运行以下命令。脚本会选择能启动的 Python 3.13+ 和 Codex CLI，无需手填两个程序的安装位置。
 
 ```powershell
-py -3.13 --version
-codex.cmd --version
 $CodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
-$Restore = Join-Path $CodexHome 'skills\chatgpt-to-codex\scripts\restore.py'
-py -3.13 "$Restore" probe
+$Restore = Join-Path $CodexHome 'skills\chatgpt-to-codex\scripts\restore.ps1'
+& $Restore doctor
+& $Restore probe
 ```
 
-如果使用独立的 `codex.exe`，将版本检查替换为 `codex.exe --version`。若已安装 Node.js 但找不到 Codex CLI，可运行 `npm.cmd install -g @openai/codex`，然后重新打开终端。
+- `doctor` 输出所选 Python 和 Codex 的版本及路径。分享日志前请遮盖用户名和本机路径。
+- 优先尝试 PATH，跳过失效入口和 Python 商店占位符。Python 还会检查启动器、注册信息、Scoop 版本目录、python.org 和 uv 的常见安装位置。Codex 会回退到当前用户注册的微软商店版 OpenAI.Codex。
+- 不安装软件，不修改注册表、系统 PATH 或执行策略。若 PowerShell 执行策略阻止脚本，已知 Python 路径时可直接执行 `py -3.13 "$CodexHome\skills\chatgpt-to-codex\scripts\restore.py" probe`。此方式仍能发现 Codex。
 
 看到 `"probe":"ok"` 后，先把这句发给 Codex，将路径替换为你的实际路径。
 
@@ -48,7 +49,7 @@ $chatgpt-to-codex 请预览 D:\下载\chatgpt-export.zip，目标为 D:\资料\C
 <details>
 <summary>Windows 手动安装</summary>
 
-可从 [Releases](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/tag/v0.2.0) 下载独立的 Skill ZIP，解压至 `%USERPROFILE%\.codex\skills`。如果已设置 CODEX_HOME，请使用其下的 skills 目录。确认文件路径是 `skills\chatgpt-to-codex\SKILL.md`，避免多套一层。更新时先备份旧目录，不要覆盖本地修改。重启 Codex 后再检查。
+可从 [Releases](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/tag/v0.2.1) 下载独立的 Skill ZIP，解压至 `%USERPROFILE%\.codex\skills`。如果已设置 CODEX_HOME，请使用其下的 skills 目录。确认文件路径是 `skills\chatgpt-to-codex\SKILL.md`，避免多套一层。更新时先备份旧目录，不要覆盖本地修改。重启 Codex 后再检查。
 
 </details>
 
@@ -60,7 +61,7 @@ $chatgpt-to-codex 请预览 D:\下载\chatgpt-export.zip，目标为 D:\资料\C
 ```sh
 H="${CODEX_HOME:-$HOME/.codex}"
 python3 "$H/skills/.system/skill-installer/scripts/install-skill-from-github.py" \
-  --repo Shallow-dusty/chatgpt-to-codex --ref v0.2.0 --path skills/chatgpt-to-codex
+  --repo Shallow-dusty/chatgpt-to-codex --ref v0.2.1 --path skills/chatgpt-to-codex
 python3 "$H/skills/chatgpt-to-codex/scripts/restore.py" probe
 ```
 
@@ -95,7 +96,7 @@ $chatgpt-to-codex 将 ~/Downloads/chatgpt-export.zip 恢复到 ~/Documents/ChatG
 
 ## 从源码测试
 
-在仓库根目录运行以下命令。Windows 可执行 `py -3.13 -m unittest discover -s tests -v`。测试使用临时工作区和合成消息，模拟续聊只连接本机回环地址。
+在仓库根目录运行以下命令。Windows 可执行 `py -3.13 -m unittest discover -s tests -v`，也可将 py -3.13 替换成 doctor 检测到的解释器。测试使用临时工作区和合成消息，模拟续聊只连接本机回环地址。
 
 ```sh
 R=skills/chatgpt-to-codex/scripts/restore.py
