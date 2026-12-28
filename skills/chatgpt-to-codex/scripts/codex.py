@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from export import canonical, child, digest, sha
+from platform_support import codex_command, lab_environment, same_path
 
 
 def uid(t):
@@ -176,7 +177,7 @@ def expected(rec):
 
 def model_digest(path):
     out = []
-    with path.open() as f:
+    with path.open(encoding="utf-8") as f:
         for line in f:
             r = json.loads(line)
             if r["type"] != "response_item":
@@ -217,14 +218,10 @@ class Client:
         self.home = home
         self.live = live
         self.closed = False
-        env = (
-            dict(os.environ)
-            if live
-            else {"PATH": os.environ["PATH"], "HOME": str(home), "TMPDIR": str(home)}
-        )
+        env = dict(os.environ) if live else lab_environment(home)
         env["CODEX_HOME"] = str(home)
         self.p = subprocess.Popen(
-            ["codex", "app-server", "--stdio"],
+            [*codex_command(), "app-server", "--stdio"],
             env=env,
             cwd=home.parent,
             stdin=subprocess.PIPE,
@@ -238,12 +235,13 @@ class Client:
         try:
             response = self.call(
                 "initialize",
-                clientInfo=dict(name="chatgpt_to_codex", version="0.1.0"),
+                clientInfo=dict(name="chatgpt_to_codex", version="0.2.0"),
                 capabilities={"experimentalApi": True},
             )
             self._write({"method": "initialized"})
             if (
                 response.get("codexHome")
+                and not same_path(response["codexHome"], home)
                 and Path(response["codexHome"]).resolve() != home
             ):
                 raise RuntimeError("Codex home mismatch")
@@ -324,7 +322,10 @@ class Client:
         matches = [
             p
             for p in self.pages("project/list")
-            if any(Path(v["path"]).resolve() == root for v in p["roots"])
+            if any(
+                same_path(v["path"], root) or Path(v["path"]).resolve() == root
+                for v in p["roots"]
+            )
         ]
         if not matches and create:
             self.call(
@@ -351,7 +352,7 @@ class Client:
         t = self.call("thread/read", threadId=row["id"], includeTurns=True)["thread"]
         if (
             t["id"] != row["id"]
-            or t["cwd"] != str(root)
+            or not same_path(t["cwd"], root)
             or t.get("projectId") != project
             or t.get("name") != row["title"]
             or t.get("section")
@@ -371,7 +372,7 @@ class Client:
         try:
             if (
                 t["id"] != i
-                or t["cwd"] != str(root)
+                or not same_path(t["cwd"], root)
                 or display_digest(t["turns"]) != row["display"]
             ):
                 raise ValueError("resume verification failed")

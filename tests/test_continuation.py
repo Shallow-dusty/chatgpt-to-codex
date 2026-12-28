@@ -129,15 +129,16 @@ class Continuation(unittest.TestCase):
                 self.assertIn("result", client.queue.get(timeout=10))
 
                 for _ in range(150):
-                    if (
-                        '"type":"task_complete"' in path.read_text().splitlines()[-1]
-                        and "LOCAL_REPLY" in path.read_text()
+                    if '"type":"task_complete"' in path.read_text(
+                        encoding="utf-8"
+                    ).splitlines()[-1] and "LOCAL_REPLY" in path.read_text(
+                        encoding="utf-8"
                     ):
                         break
                     if (
                         sum(
                             json.loads(l)["payload"].get("type") == "task_complete"
-                            for l in path.read_text().splitlines()
+                            for l in path.read_text(encoding="utf-8").splitlines()
                         )
                         == 3
                     ):

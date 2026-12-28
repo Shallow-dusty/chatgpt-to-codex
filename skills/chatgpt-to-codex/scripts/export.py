@@ -14,6 +14,8 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
+from platform_support import is_link
+
 MIB = 1024**2
 CHAT = re.compile(r"conversations(?:[-_]\d+)?\.json$")
 MAX_JSON = 256 * MIB
@@ -56,7 +58,13 @@ def safe(name):
         not name
         or name.startswith("/")
         or "\\" in name
-        or any(s in ("", ".", "..") or ":" in s for s in name.split("/"))
+        or any(
+            s in ("", ".", "..")
+            or ":" in s
+            or "\x00" in s
+            or (os.name == "nt" and os.path.isreserved(s))
+            for s in name.split("/")
+        )
     ):
         raise ValueError("unsafe archive path")
     return name
@@ -66,31 +74,36 @@ def child(root, name):
     path = root
     for part in safe(name).split("/"):
         path = path / part
-        if path.is_symlink():
+        if is_link(path):
             raise ValueError("refusing symbolic link")
     return path
 
 
 def publish(path, write, expected=None):
     """Publish without replacing existing files, including on interrupted retries."""
-    if path.is_symlink():
+    if is_link(path):
         raise ValueError("refusing symbolic link")
     path.parent.mkdir(parents=True, exist_ok=True)
     if path.exists():
         if expected and path.is_file() and sha(path) == expected:
             return
         raise ValueError("destination conflict: " + path.name)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        temp = Path(tmp.name)
-        try:
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(tmp.name)
+    try:
+        with tmp:
             write(tmp)
             tmp.flush()
             os.fsync(tmp.fileno())
-            if expected and sha(temp) != expected:
-                raise ValueError("bytes changed during copy")
+        if expected and sha(temp) != expected:
+            raise ValueError("bytes changed during copy")
+        if os.name == "nt":
+            # Windows rename never overwrites, even on filesystems without hard links.
+            temp.rename(path)
+        else:
             os.link(temp, path)
-        finally:
-            temp.unlink(missing_ok=True)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def save(path, body):
@@ -109,11 +122,17 @@ class Archive:
         elif isinstance(src, Path) and src.is_dir():
             self.root = src
             self.sizes = {}
-            for f in src.rglob("*"):
-                if f.is_symlink():
-                    raise ValueError("symlink in source")
-                if f.is_file():
-                    self.sizes[safe(f.relative_to(src).as_posix())] = f.stat().st_size
+            pending = [src]
+            while pending:
+                for f in pending.pop().iterdir():
+                    if is_link(f):
+                        raise ValueError("link or junction in source")
+                    if f.is_dir():
+                        pending.append(f)
+                    elif f.is_file():
+                        self.sizes[safe(f.relative_to(src).as_posix())] = (
+                            f.stat().st_size
+                        )
         else:
             z = self.zip = stack.enter_context(zipfile.ZipFile(src))
             if len(z.infolist()) > 50000:

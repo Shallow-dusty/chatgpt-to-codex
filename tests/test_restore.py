@@ -111,7 +111,12 @@ class Cases(unittest.TestCase):
         self.assertEqual((len(e.records), e.counts["duplicates"]), (2, 1))
 
     def test_symlink(self):
-        (self.base / "bad").symlink_to(self.source)
+        try:
+            (self.base / "bad").symlink_to(self.source)
+        except OSError as error:
+            if getattr(error, "winerror", None) == 1314:
+                self.skipTest("Windows symlink privilege unavailable")
+            raise
         with self.assertRaises(ValueError):
             self.load(self.base)
 
@@ -180,7 +185,9 @@ class Cases(unittest.TestCase):
         (self.root / "existing").write_text("do not touch")
         with self.assertRaises(ValueError):
             self.apply()
-        self.assertEqual((self.root / "existing").read_text(), "do not touch")
+        self.assertEqual(
+            (self.root / "existing").read_text(encoding="utf-8"), "do not touch"
+        )
 
     def test_recovery_after_registration(self):
         original = Client.register
@@ -201,7 +208,9 @@ class Cases(unittest.TestCase):
         self.source.write_text(json.dumps([sample(), sample("2")]))
         a = self.apply()
         self.assertEqual(a["operations"], {"created": 2})
-        self.assertNotIn("<script>", (self.root / "index.html").read_text())
+        self.assertNotIn(
+            "<script>", (self.root / "index.html").read_text(encoding="utf-8")
+        )
         rows = json.loads((self.root / "manifest.json").read_bytes())
         self.assertEqual(self.apply()["operations"], {"skipped": 2})
         self.assertEqual(self.runcli("verify")["verified"], 2)

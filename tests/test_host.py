@@ -15,6 +15,7 @@ sys.path.insert(
 )
 import restore
 from codex import Client
+from platform_support import lab_environment
 from test_restore import sample
 
 
@@ -50,12 +51,8 @@ class DesktopProtocol(unittest.TestCase):
                 self.assertEqual(status, 0, output.getvalue())
                 return json.loads(output.getvalue().splitlines()[-1])
 
-            fake_env = {
-                "HOME": td,
-                "CODEX_HOME": str(home),
-                "TMPDIR": td,
-                "PATH": os.environ["PATH"],
-            }
+            fake_env = lab_environment(home)
+            fake_env["CODEX_HOME"] = str(home)
             with (
                 patch.dict(os.environ, fake_env, clear=True),
                 patch.object(
@@ -92,5 +89,5 @@ class DesktopProtocol(unittest.TestCase):
                 self.assertEqual(run("desktop", snapshot=snapshot)["verified"], 1)
                 self.assertIn(
                     "codex://threads/" + result["ids"][0],
-                    (root / "index.html").read_text(),
+                    (root / "index.html").read_text(encoding="utf-8"),
                 )

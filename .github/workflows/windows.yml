@@ -1,0 +1,39 @@
+name: Windows native restore
+on:
+  push:
+    branches: [main, windows-support]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Install pinned Codex CLI
+        shell: pwsh
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP 'Codex CLI'
+          npm.cmd install --global --prefix "$prefix" --no-fund --no-audit --ignore-scripts @openai/codex@0.180.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $prefix >> $env:GITHUB_PATH
+      - name: Test installed skill and local storage with synthetic data
+        shell: pwsh
+        run: |
+          python --version
+          codex.cmd --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $skill = Join-Path $env:RUNNER_TEMP '隔离安装\skills\chatgpt-to-codex'
+          New-Item -ItemType Directory -Path "$skill" -Force | Out-Null
+          Copy-Item -Recurse -Path 'skills\chatgpt-to-codex\*' -Destination "$skill"
+          python "$skill\scripts\restore.py" probe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -m unittest discover -s tests -v

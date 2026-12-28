@@ -1,10 +1,9 @@
-"""Batch restoration with local receipts. Python 3.11+, macOS."""
+"""Batch restoration with local receipts. macOS and Windows."""
 
 from __future__ import annotations
 
 import argparse
 import collections
-import fcntl
 import hashlib
 import html
 import json
@@ -21,6 +20,14 @@ from pathlib import Path
 
 from codex import Client, encode, expected, identity, local_path, rollout, uid
 from export import Export, canonical, child, digest, publish, save, sha
+from platform_support import (
+    check_python,
+    codex_command,
+    exclusive,
+    path_key,
+    private_directory,
+    same_path,
+)
 
 
 def report(**kwargs):
@@ -29,7 +36,7 @@ def report(**kwargs):
 
 def version():
     val = subprocess.check_output(
-        ["codex", "--version"], text=True, stderr=subprocess.DEVNULL
+        [*codex_command(), "--version"], text=True, stderr=subprocess.DEVNULL
     ).strip()
     if not val.startswith("codex-cli "):
         raise ValueError("missing Codex CLI version")
@@ -37,23 +44,27 @@ def version():
 
 
 def prepare_root(root, init, binding="1"):
-    if root == Path.home() or root == Path("/") or not root.name:
+    if root == Path.home() or root == root.parent or not root.name:
         raise ValueError("choose a dedicated project")
     marker = child(root, ".chatgpt-restore")
     if init and not marker.exists():
-        if root.exists() and (root.stat().st_mode & 0o077):
+        if root.exists() and not private_directory(root):
             raise ValueError("use an absent or private target")
         if root.exists() and any(root.iterdir()):
             raise ValueError("target must be new or empty")
-        root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name == "nt" and root.exists():
+            raise ValueError(
+                "choose a new Windows target so private permissions can be applied"
+            )
+        root.mkdir(parents=True, exist_ok=os.name != "nt", mode=0o700)
         save(root / ".gitignore", "*\n")
         save(marker, binding + "\n")
     if (
-        marker.read_text() != binding + "\n"
-        or child(root, ".gitignore").read_text() != "*\n"
+        marker.read_text(encoding="utf-8") != binding + "\n"
+        or child(root, ".gitignore").read_text(encoding="utf-8") != "*\n"
     ):
         raise ValueError("unexpected target")
-    if root.stat().st_mode & 0o077:
+    if not private_directory(root):
         raise ValueError("use a private folder with mode 0700")
 
 
@@ -64,7 +75,7 @@ def lab_home(home, create):
         save(marker, "isolated v1\n")
     if (
         not marker.is_file()
-        or marker.read_text() != "isolated v1\n"
+        or marker.read_text(encoding="utf-8") != "isolated v1\n"
         or any((home / k).exists() for k in ("config.toml", "auth.json"))
     ):
         raise ValueError("lab must be a fresh path or an existing unconfigured lab")
@@ -76,7 +87,7 @@ class Journal:
         self.db.execute(
             "CREATE TABLE IF NOT EXISTS state (key TEXT PRIMARY KEY, data TEXT NOT NULL)"
         )
-        info = dict(root=str(root), project=project, scope=digest(scope))
+        info = dict(root=path_key(root), project=project, scope=digest(scope))
         if self.get("owner") is None:
             self.put("owner", info)
         if self.get("owner") != info:
@@ -208,16 +219,16 @@ def replace(root, name, body, db):
             return
         if not previous or actual != previous:
             raise ValueError("edited generated file: " + name)
-    with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
-        tmp = Path(f.name)
-        try:
+    f = tempfile.NamedTemporaryFile(dir=root, delete=False)
+    tmp = Path(f.name)
+    try:
+        with f:
             f.write(body.encode())
             f.flush()
             os.fsync(f.fileno())
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-    tmp.replace(p)
+        tmp.replace(p)
+    finally:
+        tmp.unlink(missing_ok=True)
     db.put("generated:" + name, checksum)
 
 
@@ -397,8 +408,7 @@ def preflight(ver):
 
 @contextmanager
 def locked(base):
-    with child(base, "restore.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with child(base, "restore.lock").open("a+b") as lock, exclusive(lock):
         yield
 
 
@@ -413,21 +423,21 @@ def audit_legacy(root, home):
                 "SELECT cwd,name,project_id,rollout_path FROM threads WHERE id=?",
                 (r["id"],),
             ).fetchone()
-            if not t or t[:2] != (str(root), r["title"]) or not t[2]:
+            if not t or not same_path(t[0], root) or t[1] != r["title"] or not t[2]:
                 stats["unknown"] += 1
                 continue
             f = Path(t[3])
             if not f.resolve().is_relative_to(home / "sessions"):
                 stats["unknown"] += 1
                 continue
-            with f.open() as fp:
+            with f.open(encoding="utf-8") as fp:
                 payloads = [
                     v["payload"]
                     for l in fp
                     if (v := json.loads(l))["type"] == "response_item"
                 ]
             saved = child(root, "Codex JSONL/" + r["number"] + ".jsonl")
-            with saved.open() as stream:
+            with saved.open(encoding="utf-8") as stream:
                 before = [
                     v["payload"]
                     for line in stream
@@ -453,9 +463,13 @@ def desktop_check(snapshot, rows, root):
         for p in snapshot["projects"]
         if p.get("hostId") == "local"
         and p.get("projectKind") == "local"
-        and p.get("path") == str(root)
+        and same_path(p.get("path"), root)
     ]
-    if len(projects) != 1 or projects[0].get("rootPaths") != [str(root)]:
+    if (
+        len(projects) != 1
+        or len(projects[0].get("rootPaths") or []) != 1
+        or not same_path(projects[0]["rootPaths"][0], root)
+    ):
         raise ValueError("expected exactly one desktop project at target root")
     pid = projects[0]["projectId"]
     wanted = {r["id"] for r in rows if r["stage"] == "done"}
@@ -468,7 +482,7 @@ def desktop_check(snapshot, rows, root):
     conflict = []
     ok = 0
     for i, t in seen.items():
-        if t.get("cwd") != str(root) or t.get("projectId") not in (pid, None):
+        if not same_path(t.get("cwd"), root) or t.get("projectId") not in (pid, None):
             conflict.append(i)
         elif t.get("projectId") == pid:
             ok += 1
@@ -529,6 +543,7 @@ def parser():
 
 
 def run(args, stack):
+    check_python()
     ver = version()
     if args.action == "probe":
         preflight(ver)
@@ -556,7 +571,7 @@ def run(args, stack):
         raise ValueError("use separate project and lab paths")
     apply = args.action == "apply"
     scope = identity(home, args.live)
-    binding = digest([str(home), str(root), scope, args.live])
+    binding = digest([path_key(home), path_key(root), scope, args.live])
     if args.action in ("plan", "apply", "prepare"):
         if not args.source:
             raise ValueError("--source required")
@@ -603,7 +618,7 @@ def run(args, stack):
     stack.enter_context(locked(base))
     c = stack.enter_context(Client(home, args.live))
     project = c.project(root, create=apply and not args.live)
-    path = child(base, digest(str(root)) + ".sqlite")
+    path = child(base, digest(path_key(root)) + ".sqlite")
     if not path.exists() and (not apply or (root / "manifest.json").exists()):
         raise ValueError("unknown project")
     db = Journal(path, root, project, scope)
@@ -677,7 +692,11 @@ def run(args, stack):
 
 
 def main():
-    os.umask(0o077)
+    if os.name == "nt":
+        sys.stdin.reconfigure(encoding="utf-8-sig")
+        sys.stdout.reconfigure(encoding="utf-8")
+    else:
+        os.umask(0o077)
     try:
         with ExitStack() as stack:
             return run(parser().parse_args(), stack)
