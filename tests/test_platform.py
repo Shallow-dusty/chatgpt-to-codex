@@ -38,7 +38,8 @@ class Platforms(unittest.TestCase):
         )
         self.assertNotEqual(windows_key(r"D:\chat"), windows_key(r"C:\chat"))
 
-    def test_npm_and_native_entrypoints(self):
+    @patch("platform_support.cli_version", return_value="0.180.0")
+    def test_npm_and_native_entrypoints(self, probe):
         (self.root / "codex.cmd").touch()
         js = self.root / "node_modules/@openai/codex/bin/codex.js"
         js.parent.mkdir(parents=True)
@@ -48,6 +49,22 @@ class Platforms(unittest.TestCase):
         exe = self.root / "codex.exe"
         exe.touch()
         self.assertEqual(windows_cli(str(self.root)), [str(exe)])
+
+    @patch("platform_support.store_cli", return_value=["bundle"])
+    @patch(
+        "platform_support.cli_version", side_effect=[OSError("broken shim"), "0.180.0"]
+    )
+    def test_falls_back_after_broken_shim(self, version, store):
+        (self.root / "codex.exe").touch()
+        self.assertEqual(windows_cli(str(self.root)), ["bundle"])
+        self.assertEqual(version.call_count, 2)
+        store.assert_called_once()
+
+    @patch("platform_support.store_cli", return_value=None)
+    def test_cwd_and_relative_path_entries_are_ignored(self, store):
+        with self.assertRaises(FileNotFoundError):
+            windows_cli(".;;relative")
+        store.assert_called_once()
 
     def test_exclusive_cross_process_lock(self):
         code = "import sys;from pathlib import Path;sys.path.insert(0,sys.argv[1]);from restore import locked\ntry:\n with locked(Path(sys.argv[2])):pass\nexcept OSError:sys.exit(42)"

@@ -22,6 +22,7 @@ from codex import Client, encode, expected, identity, local_path, rollout, uid
 from export import Export, canonical, child, digest, publish, save, sha
 from platform_support import (
     check_python,
+    cli_version,
     codex_command,
     exclusive,
     path_key,
@@ -35,12 +36,7 @@ def report(**kwargs):
 
 
 def version():
-    val = subprocess.check_output(
-        [*codex_command(), "--version"], text=True, stderr=subprocess.DEVNULL
-    ).strip()
-    if not val.startswith("codex-cli "):
-        raise ValueError("missing Codex CLI version")
-    return val.split()[-1]
+    return cli_version(codex_command())
 
 
 def prepare_root(root, init, binding="1"):
@@ -511,6 +507,7 @@ def parser():
             "rollback",
             "legacy-audit",
             "probe",
+            "doctor",
         ],
     )
     p.add_argument("--source", type=Path)
@@ -545,6 +542,14 @@ def parser():
 def run(args, stack):
     check_python()
     ver = version()
+    if args.action == "doctor":
+        report(
+            python=sys.version.split()[0],
+            python_executable=sys.executable,
+            codex=ver,
+            codex_command=codex_command(),
+        )
+        return 0
     if args.action == "probe":
         preflight(ver)
         report(probe="ok", codex=ver)

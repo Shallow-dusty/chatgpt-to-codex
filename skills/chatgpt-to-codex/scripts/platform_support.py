@@ -5,8 +5,10 @@ from __future__ import annotations
 import ntpath
 import os
 import shutil
+import subprocess
 import sys
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 
 
@@ -63,33 +65,90 @@ def exclusive(lock):
         yield
 
 
-def windows_cli(search_path):
-    # Respect PATH order. Never let CreateProcess search the import directory.
+def store_cli():
+    """Read the current user's registered Store package. No directory crawling."""
+    system = os.environ.get("SystemRoot") or os.environ.get("SYSTEMROOT")
+    if not system:
+        return None
+    powershell = Path(system) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    if not powershell.is_file():
+        return None
+    query = (
+        "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);"
+        "Get-AppxPackage -Name OpenAI.Codex -ErrorAction Stop | "
+        "Where-Object { $_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' } | "
+        "Sort-Object Version -Descending | Select-Object -First 1 -ExpandProperty InstallLocation"
+    )
+    try:
+        raw = subprocess.check_output(
+            [str(powershell), "-NoProfile", "-NonInteractive", "-Command", query],
+            stderr=subprocess.DEVNULL,
+            timeout=12,
+            stdin=subprocess.DEVNULL,
+        )
+        root = Path(raw.decode("utf-8-sig").strip())
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return None
+    exe = root / "app" / "resources" / "codex.exe"
+    return [str(exe)] if root.is_absolute() and exe.is_file() else None
+
+
+def windows_candidates(search_path):
     for entry in search_path.split(";"):
         folder = Path(entry.strip('"'))
         if not folder.is_absolute():
             continue
         exe = folder / "codex.exe"
         if exe.is_file():
-            return [str(exe)]
-        shim = folder / "codex.cmd"
-        if not shim.is_file():
+            yield [str(exe)]
+        if (folder / "codex.cmd").is_file():
+            for modules in (folder / "node_modules", folder.parent):
+                js = modules / "@openai" / "codex" / "bin" / "codex.js"
+                if js.is_file():
+                    node = shutil.which("node.exe", path=search_path)
+                    if node:
+                        yield [node, str(js)]
+    bundled = store_cli()
+    if bundled:
+        yield bundled
+
+
+def cli_version(command):
+    value = subprocess.check_output(
+        [*command, "--version"],
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=12,
+    ).strip()
+    if not value.startswith("codex-cli ") or len(value.splitlines()) != 1:
+        raise ValueError("invalid Codex CLI version")
+    return value.split()[-1]
+
+
+def windows_cli(search_path):
+    seen = set()
+    for candidate in windows_candidates(search_path):
+        ident = tuple(windows_key(part) for part in candidate)
+        if ident in seen:
             continue
-        # Invoke the npm entrypoint without passing a user path to cmd.exe.
-        for modules in (folder / "node_modules", folder.parent):
-            js = modules / "@openai" / "codex" / "bin" / "codex.js"
-            if js.is_file():
-                node = shutil.which("node.exe", path=search_path)
-                if node:
-                    return [node, str(js)]
+        seen.add(ident)
+        try:
+            cli_version(candidate)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+        return candidate
     raise FileNotFoundError(
-        "Cannot find codex.exe or the npm @openai/codex CLI on PATH"
+        "No working Codex CLI found on PATH or in the registered OpenAI.Codex desktop package"
     )
 
 
+@lru_cache(maxsize=1)
 def codex_command():
     if os.name == "nt":
-        return windows_cli(os.environ["PATH"])
+        return windows_cli(os.environ.get("PATH", ""))
     return ["codex"]
 
 

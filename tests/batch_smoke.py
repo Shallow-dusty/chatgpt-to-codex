@@ -61,6 +61,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("script", type=Path)
     script = parser.parse_args().script.resolve()
+    command = (
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-File", str(script)]
+        if script.suffix.lower() == ".ps1"
+        else [sys.executable, str(script)]
+    )
     with tempfile.TemporaryDirectory() as temp:
         base = Path(temp).resolve()
         src = base / "合成 示例.zip"
@@ -69,8 +74,7 @@ def main():
 
         def run(action, *extra):
             args = [
-                sys.executable,
-                str(script),
+                *command,
                 action,
                 "--lab",
                 str(base / "home"),
