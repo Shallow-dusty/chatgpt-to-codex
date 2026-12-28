@@ -57,6 +57,7 @@ def build(path):
 
 
 def main():
+    sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser()
     parser.add_argument("script", type=Path)
     script = parser.parse_args().script.resolve()
