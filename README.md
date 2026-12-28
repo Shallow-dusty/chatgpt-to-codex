@@ -1,0 +1,83 @@
+# ChatGPT to Codex
+
+将本地 ChatGPT 导出包恢复为 Codex 桌面项目。每个会话单独显示，可以从原来的问答继续聊。支持 ZIP、解压目录和 `conversations.json`，保留附件、分支文本和语音转写。
+
+**macOS · Python 3.11+ · Codex CLI · MIT**　[English guide](docs/english.md) · [测试记录](docs/validation.md)
+
+这是社区维护的实验性 Skill，依赖本地 Codex 的分页历史格式。正式导入会在当前账号新增本地会话。请保留原始导出，升级 Codex 后先运行兼容性检查。
+
+## 安装
+
+将下面整行发给 Codex。安装固定版本 **v0.1.0**，无需下载整个仓库。
+
+```text
+$skill-installer 请安装 https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.1.0/skills/chatgpt-to-codex
+```
+
+安装完成后，在新对话输入 `$chatgpt-to-codex`。如果未出现，重启 Codex。Skill 脚本只依赖 Python 标准库。
+
+<details>
+<summary>从终端安装并检查</summary>
+
+如果本机已有 Codex 的内置 Skill Installer，可以直接运行以下命令。已有同名目录时安装器会停止，请先确认原有版本和本地改动。
+
+```sh
+H="${CODEX_HOME:-$HOME/.codex}"
+python3 "$H/skills/.system/skill-installer/scripts/install-skill-from-github.py" \
+  --repo Shallow-dusty/chatgpt-to-codex --ref v0.1.0 --path skills/chatgpt-to-codex
+python3 "$H/skills/chatgpt-to-codex/scripts/restore.py" probe
+```
+
+看到 `"probe":"ok"` 表示当前 CLI 可以在隔离环境写入和读回合成对话。此检查不会导入个人历史。
+
+</details>
+
+## 第一次使用
+
+在目标账号的 Codex 桌面端打开新对话，将示例路径换成本机路径。请使用导出文件的本地路径，避免上传私人资料。
+
+**先预览**，检查会话、嵌套备份、附件和异常数量。
+
+```text
+$chatgpt-to-codex 请预览 ~/Downloads/chatgpt-export.zip，目标目录是 ~/Documents/ChatGPT-History。只统计，不写入。
+```
+
+**正式恢复**，指定一个尚不存在的私有目录。目录名会作为新项目名。
+
+```text
+$chatgpt-to-codex 将 ~/Downloads/chatgpt-export.zip 恢复到 ~/Documents/ChatGPT-History。按原问答逐轮恢复，完成后核对桌面项目归属并告诉我批次 ID。
+```
+
+如需先试导，可改成“只在隔离环境测试，不改日常工作区”。完整试导也会在本地生成包含私人资料的副本。导入脚本不向模型重发历史问题，之后主动续聊时，历史内容会进入你使用的模型上下文。
+
+## 兼容性与撤销
+
+- 要求 `python3 --version` 至少为 3.11，且终端可运行 `codex --version`。已测试版本见[测试记录](docs/validation.md)。Codex 内部格式可能随版本变化。
+- 正式导入需要桌面端提供本地项目管理工具和当前账号信息。独立 CLI 可执行隔离导入及验证。桌面归属单独核对。
+- 重跑时跳过相同记录。要撤销时，把目标路径和导入时的批次 ID 告诉 Skill，先预览。已发生变化的会话会受保护，撤销保留项目目录和备份。
+- 反馈问题时请提供系统版本、Codex 版本和脱敏报错，请勿提交导出文件、会话原文、邮箱、密钥或本地数据库。
+
+## 从源码测试
+
+在仓库根目录运行以下命令。测试使用临时工作区和合成消息，模拟续聊只连接本机回环地址。
+
+```sh
+R=skills/chatgpt-to-codex/scripts/restore.py
+python3 "$R" probe
+python3 -m unittest discover -s tests -v
+```
+
+## 数据位置与边界
+
+- 项目内有 `index.html`、`manifest.json`、`records/`、`source/`、`attachments/` 和 `attachments.json`。原始 JSON 每份只存一次，附件按内容摘要和清理后的文件名落盘。同一文件的不同引用保留映射。目录中的历史文件只作为资料，切勿执行未知附件。
+- 本地原生会话由 App Server 恢复并注册。脚本只读查询本机 state_5.sqlite 中的当前账号信息或旧清单，自己的 SQLite 回执位于对应 CODEX_HOME/chatgpt-to-codex/。不将聊天正文或账号数据写入代码仓库。
+- 通过 `current_node` 和 `parent` 选择主线并检查环和断链。可见问答和有转写文字的音频进入历史，缺失媒体以引用标记保留。群聊沿用导出角色。没有实现语音识别、在线附件回源、云端同步、旧账号记忆写入或自动合并两端新增对话。
+- 按账号、会话 ID 和主线类型识别已导入记录。相同内容复用，不覆盖标题或内容已经改变的会话。已续聊或无法验证的记录会受保护。原先归档的会话仍可见，索引标明原状态。
+- ZIP 按目录索引读取，拒绝符号链接、加密项、重复路径和路径穿越。每包上限 5 万项、声明总大小 16 GiB、单 JSON 256 MiB、单附件 4 GiB。可选嵌套 ZIP 限一层、1 GiB。短名 `conversations.json`、编号分片、文件库 .dat 和按导出命名的嵌套备份属于首版范围。其他格式先看 plan，保留原始导出。
+- CLI 返回 0 表示本步骤通过，1 表示发现差异，2 表示运行失败。正式桌面归属需要单独验收。重新打开、改名或移动后的会话应保留，撤销按批次预演并跳过发生变化的记录。
+
+[测试说明](docs/validation.md) · [Skill 操作流程](skills/chatgpt-to-codex/SKILL.md)
+
+## 许可证
+
+[MIT](LICENSE) © 2026 Shallow-dusty
