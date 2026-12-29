@@ -1,5 +1,36 @@
 # 兼容性与验证
 
+## v0.3.0 · 功能和兼容性验收
+
+构建脚本只使用 Python 标准库。运行 `python3 scripts/package.py` 生成安装包及单独的回归包。两个 ZIP 仅从明确列出的文件构建，校验归档中每个文件与源码的内容。安装包不含测试、会话、历史数据库或用户配置。
+
+### 验证范围
+
+| 检查 | 结果 |
+| --- | --- |
+| macOS arm64，Codex CLI 0.180.0-alpha.5.1 | Python 3.11.17、3.12.15、3.14.10、3.15.0 各运行 49 项，48 项通过，跳过仅适用于 Windows 的目录联接测试 |
+| 合成批量导入 | 261 个会话、2,088 条消息。重启服务后读回通过，重导新增 0 条，撤销 261 条，再验为 0 |
+| 完整本地导出 | 在隔离主目录验证嵌套 ZIP、主线与分支、附件、重启重读、重复导入与残留检测。未向线上模型发送原始问题 |
+| Mac 桌面 | 使用专属合成项目检查原生会话、公式、引用链接、静态卡片、代码示例、PNG 和安全静态 SVG。核对两轮增量更新及同 ID 刷新后的显示 |
+| 回滚 | 验证桌面先恢复旧 ID、再归档新版的交接顺序。最终通过后台读回原 ID、项目、消息数。未对最后一次回滚后的窗口再次截图 |
+| Windows 11 x64 26H2 实机 | Windows PowerShell 5.1，Scoop Python 3.14.7，商店版 Codex CLI 0.180.0-alpha.5.1。49 项全部通过，零跳过，含目录联接、会话更新、中断恢复和回滚。用例耗时 86.902 秒，不含批量测试 |
+| Windows 批量与补测 | 261 个会话、2,088 条消息全部读回，重复导入跳过 261 条，撤销后会话和消息均为 0。中文和空格路径下另验 PNG、SVG 文件引用、公式、代码保护、同 ID 刷新和追加一轮后的版本回退，回退后原 ID 与正文一致 |
+
+2026-12-29 的 Windows 回归使用原生 PowerShell 在独立临时目录中运行。回归包 SHA-256 为 `8fd86e9a558bd6e549499b84d0abb7aa3d889add557029439a057475c2f3cac0`。只用合成数据和本机回环模拟续聊。已清理临时文件。桌面交接在测试中由第二个原生服务模拟，未操作 Windows 图形界面。
+
+执行 `python3 -m unittest discover -s tests -v` 和 `python3 tests/batch_smoke.py skills/chatgpt-to-codex/scripts/restore.py` 可复现自动化测试。Windows 使用解压后的回归包，在原生 PowerShell 中运行 `& .\tests\windows-regression.ps1`。脚本不安装依赖，不更改执行策略，先检查版本，再执行隔离探测、用例和批量回归。
+
+### 需要区分的三种状态
+
+1. `verify` 核对模型历史、原生显示与文件摘要。`inspect` 按消息排查已知残留标记。两者都没有窗口可视信息。
+2. `desktop` 对照桌面项目和会话清单。新项目归属有时要等桌面载入会话后再核实。仅操作精确匹配且已授权的目标。
+3. 桌面上已经打开的对话可能保留旧内容，单纯切换窗口不能保证失效。真实视觉检查应由获准的独立环境或用户主动展示的窗口完成。收到 `host_actions` 时按 Skill 所列顺序执行，绝不绕过活动写锁。
+
+### 实现参考
+
+- [Inkstone 引用解析](https://github.com/ZhenHuangLab/inkstone/blob/main/src/convert/citations.ts)、[代码范围处理](https://github.com/ZhenHuangLab/inkstone/blob/main/src/convert/codeaware.ts)、[公式](https://github.com/ZhenHuangLab/inkstone/blob/main/src/convert/math.ts)和[沙箱链接](https://github.com/ZhenHuangLab/inkstone/blob/main/src/sites/chatgpt/sandbox.ts)提供了边界用例。这里独立实现 Python 转换，只有精确标记或同条消息的明确编号可以关联来源，不按搜索顺序推断。
+- [Baton](https://github.com/tylergibbs1/agent-baton) 用于对照幂等写入和撤销保护，[Panagent](https://github.com/abhimanyupallavisudhir/panagent) 用于对照会话重建和告警，[ChatGPT Extract Markdown](https://github.com/martinfrancois/chatgpt-extract-markdown) 用于对照分支及异常标记检查。
+
 ## v0.2.1 · Windows 环境自动发现
 
 新入口 `scripts/restore.ps1` 先实际执行候选 Python，再用 `--version` 验证 Codex 命令。找不到可用的 PATH 命令时会检查当前用户注册的微软商店版 Codex。

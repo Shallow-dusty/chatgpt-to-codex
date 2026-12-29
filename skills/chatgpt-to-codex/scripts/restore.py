@@ -18,6 +18,7 @@ import zipfile
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+import revisions
 from codex import Client, encode, expected, identity, local_path, rollout, uid
 from export import Export, canonical, child, digest, publish, save, sha
 from platform_support import (
@@ -29,6 +30,7 @@ from platform_support import (
     private_directory,
     same_path,
 )
+from references import residuals
 
 
 def report(**kwargs):
@@ -91,9 +93,10 @@ class Journal:
 
     def put(self, k, v):
         with self.db:
-            self.db.execute(
-                "INSERT OR REPLACE INTO state VALUES(?,?)", (k, canonical(v))
-            )
+            self.set_value(k, v)
+
+    def set_value(self, k, v):
+        self.db.execute("INSERT OR REPLACE INTO state VALUES(?,?)", (k, canonical(v)))
 
     def get(self, k):
         r = self.db.execute("SELECT data FROM state WHERE key=?", (k,)).fetchone()
@@ -130,15 +133,15 @@ def receipt(rec, batch):
     )
 
 
-def install(c, db, rec, root, project, scope, ver, batch):
-    key = "thread:" + rec["key"]
+def install(c, db, rec, root, project, scope, ver, batch, prefix="thread:"):
+    key = prefix + rec["key"]
     row = db.get(key)
     if not row or row["stage"] == "removed":
         row = receipt(rec, batch)
         data = encode(rollout(rec, row["id"], root, scope, ver))
         row["raw"] = hashlib.sha256(data).hexdigest()
         db.put(key, row)
-    elif rec["fingerprint"] != row["fingerprint"] or rec["title"] != row["title"]:
+    elif revisions.changed(row, rec):
         return "source_changed"
     elif row["stage"] == "done":
         status = c.check(row, root, project)
@@ -258,7 +261,20 @@ def write_assets(exp, db, root):
     exp.materialize(root)
     files = db.get("files") or {}
     files.update({p: f["sha"] for p, (_, f) in exp.files.items()})
+    files.update(
+        {n: hashlib.sha256(data).hexdigest() for n, data in exp.generated.items()}
+    )
     db.put("files", files)
+    report_path = "reports/" + exp.token + ".json"
+    save(
+        child(root, report_path),
+        canonical(
+            {"summary": exp.counts, "warnings": exp.warnings, "errors": exp.errors}
+        ),
+    )
+    reports = db.get("reports") or {}
+    reports[report_path] = sha(child(root, report_path))
+    db.put("reports", reports)
     sources = db.get("sources") or {}
     sources.update({p: f["sha"] for p, (_, f) in exp.sources.items()})
     db.put("sources", sources)
@@ -305,7 +321,9 @@ def verify(c, db, root, project):
         p = child(root, filename)
         if expected_hash and (not p.is_file() or sha(p) != expected_hash):
             badfiles += 1
-    for name, h in (files | (db.get("sources") or {})).items():
+    for name, h in (
+        files | (db.get("sources") or {}) | (db.get("reports") or {})
+    ).items():
         path = child(root, name)
         if not path.is_file() or sha(path) != h:
             badfiles += 1
@@ -337,16 +355,39 @@ def rollback(c, db, root, project, batch, execute):
         if (
             row["stage"] != "done"
             or row["id"] not in active
-            or c.check(row, root, project) != "verified"
+            or not revisions.guard(c, row, root, project)
         ):
             counts["protected"] += 1
+            continue
+        if row.get("previous"):
+            prior = db.get("history:" + row["previous"])
+            if (
+                not prior
+                or not revisions.guard(c, prior, root, project, True)
+                or not revisions.guard(c, row, root, project)
+            ):
+                counts["protected"] += 1
+            elif not execute:
+                counts["restorable"] += 1
+            else:
+                revisions.switch(c, db, root, project, row, prior, "undo")
+                counts["pending" if c.live else "restored"] += 1
             continue
         if not execute:
             counts["eligible"] += 1
             continue
         row["stage"] = "removing"
         db.put(key, row)
-        c.call("thread/delete", threadId=row["id"])
+        try:
+            c.call("thread/delete", threadId=row["id"])
+        except RuntimeError:
+            if (
+                revisions.location(c, row).is_file()
+                and c.check(row, root, project) == "verified"
+            ):
+                row["stage"] = "done"
+                db.put(key, row)
+            raise
         if child(c.home, local_path(row["id"], row["start"])).exists():
             raise RuntimeError("delete result unclear")
         row["stage"] = "removed"
@@ -413,7 +454,11 @@ def audit_legacy(root, home):
     rows = json.loads(child(root, "清单.json").read_bytes())
     db = sqlite3.connect((home / "state_5.sqlite").as_uri() + "?mode=ro", uri=True)
     stats = collections.Counter()
+    projection = home / "thread_history_1.sqlite"
+    cache = None
     try:
+        if projection.is_file():
+            cache = sqlite3.connect(projection.as_uri() + "?mode=ro", uri=True)
         for r in rows:
             t = db.execute(
                 "SELECT cwd,name,project_id,rollout_path FROM threads WHERE id=?",
@@ -441,6 +486,24 @@ def audit_legacy(root, home):
                 ]
             if payloads[: len(before)] != before or len(before) != r["messages"]:
                 stats["changed"] += 1
+            if cache:
+                projected = []
+                for (item,) in cache.execute(
+                    "SELECT item_json FROM thread_items WHERE thread_id=? ORDER BY rollout_ordinal",
+                    (r["id"],),
+                ):
+                    msg = json.loads(item)
+                    if msg["type"] == "userMessage":
+                        projected.append(["user", msg["content"][0]["text"]])
+                    elif msg["type"] == "agentMessage":
+                        projected.append(["assistant", msg["text"]])
+                wanted = [[m["role"], m["content"][0]["text"]] for m in before]
+                stats[
+                    "projection_ok" if projected == wanted else "projection_diff"
+                ] += 1
+                stats["residual_markers"] += sum(
+                    residuals(t) for role, t in projected if role == "assistant"
+                )
             stats["checked"] += 1
             stats["history_ids"] += sum(
                 bool(x.get("id")) for x in payloads[: r["messages"]]
@@ -448,8 +511,46 @@ def audit_legacy(root, home):
             stats["different_length"] += len(payloads) != r["messages"]
     finally:
         db.close()
-    report(read_only=True, **stats)
-    return int(bool(stats["unknown"] or stats["different_length"] or stats["changed"]))
+        if cache:
+            cache.close()
+    report(read_only=True, desktop="pending_visual_check", **stats)
+    return int(
+        bool(
+            stats["unknown"]
+            or stats["different_length"]
+            or stats["changed"]
+            or stats["projection_diff"]
+            or stats["residual_markers"]
+        )
+    )
+
+
+def inspect_display(c, db, root, project, tid):
+    """Compare persisted and projected text. Host observations are a separate layer."""
+    rows = [
+        r for r in db.rows() if r["stage"] == "done" and (not tid or tid == r["id"])
+    ]
+    if not rows:
+        raise ValueError("no matching managed threads")
+    findings = []
+    for row in rows:
+        status = c.check(row, root, project)
+        path = revisions.location(c, row)
+        residual = 0
+        if status == "verified":
+            with path.open(encoding="utf-8") as f:
+                for line in f:
+                    event = json.loads(line)
+                    m = event["payload"]
+                    if (
+                        event["type"] == "response_item"
+                        and m.get("role") == "assistant"
+                    ):
+                        residual += residuals(m["content"][0]["text"])
+        if status != "verified" or residual:
+            findings.append(dict(id=row["id"], status=status, residual=residual))
+    report(checked=len(rows), findings=findings, desktop="pending_visual_check")
+    return int(bool(findings))
 
 
 def desktop_check(snapshot, rows, root):
@@ -502,6 +603,9 @@ def parser():
             "plan",
             "prepare",
             "desktop",
+            "refresh",
+            "recover",
+            "inspect",
             "apply",
             "verify",
             "rollback",
@@ -510,6 +614,22 @@ def parser():
             "doctor",
         ],
     )
+    p.add_argument(
+        "--sync",
+        action="store_true",
+        help="plan/apply checked version switches for changed sources",
+    )
+    p.add_argument(
+        "--strict",
+        action="store_true",
+        help="reject residual component markers before import",
+    )
+    p.add_argument(
+        "--repair-display",
+        metavar="ID",
+        help="with --sync, rebuild just one receipt-backed conversation as a reversible version",
+    )
+    p.add_argument("--thread", help="one exact thread ID for refresh")
     p.add_argument("--source", type=Path)
     p.add_argument("--target", type=Path)
     p.add_argument(
@@ -534,7 +654,9 @@ def parser():
         help="include verified local IDs for the desktop host",
     )
     p.add_argument(
-        "--execute", action="store_true", help="perform rollback instead of preview"
+        "--execute",
+        action="store_true",
+        help="perform the requested rollback, recovery or refresh",
     )
     return p
 
@@ -544,6 +666,7 @@ def run(args, stack):
     ver = version()
     if args.action == "doctor":
         report(
+            skill="0.3.0",
             python=sys.version.split()[0],
             python_executable=sys.executable,
             codex=ver,
@@ -575,6 +698,12 @@ def run(args, stack):
     ):
         raise ValueError("use separate project and lab paths")
     apply = args.action == "apply"
+    base = child(home, "chatgpt-to-codex")
+    path = child(base, digest(path_key(root)) + ".sqlite")
+    if args.repair_display and not args.sync:
+        raise ValueError("use --repair-display with --sync")
+    if args.sync and args.action not in ("plan", "apply", "prepare"):
+        raise ValueError("--sync is a plan/apply option")
     scope = identity(home, args.live)
     binding = digest([path_key(home), path_key(root), scope, args.live])
     if args.action in ("plan", "apply", "prepare"):
@@ -588,8 +717,29 @@ def run(args, stack):
             or src.is_relative_to(home)
         ):
             raise ValueError("source overlaps destination")
-        exp = Export(src, args.nested, stack)
-        token = digest([exp.token, binding, ver])
+        exp = Export(src, args.nested, stack, root)
+        extra = {}
+        if args.sync:
+            if not path.is_file():
+                raise ValueError("sync needs an existing import receipt")
+            token, extra = revisions.preview(
+                home,
+                root,
+                path,
+                exp.records,
+                scope,
+                ver,
+                binding,
+                exp.token,
+                args.repair_display,
+            )
+        else:
+            token = digest([exp.token, binding, ver])
+        token = digest([token, args.strict])
+        if args.strict and exp.counts.get("residual_markers"):
+            raise ValueError(
+                "residual widget markers; run plan without --strict to inspect"
+            )
         if args.action == "plan":
             report(
                 codex=ver,
@@ -597,6 +747,8 @@ def run(args, stack):
                 plan=token,
                 summary=exp.counts,
                 errors=exp.errors[:5],
+                warnings=exp.warnings[:20],
+                **extra,
             )
             return int(bool(exp.errors))
         if args.expect != token:
@@ -615,7 +767,6 @@ def run(args, stack):
     if not args.live:
         lab_home(home, apply)
     prepare_root(root, apply, binding)
-    base = child(home, "chatgpt-to-codex")
     if apply:
         base.mkdir(exist_ok=True, mode=0o700)
     if not base.is_dir():
@@ -623,18 +774,104 @@ def run(args, stack):
     stack.enter_context(locked(base))
     c = stack.enter_context(Client(home, args.live))
     project = c.project(root, create=apply and not args.live)
-    path = child(base, digest(path_key(root)) + ".sqlite")
+    if args.sync:
+        current, _ = revisions.preview(
+            home,
+            root,
+            path,
+            exp.records,
+            scope,
+            ver,
+            binding,
+            exp.token,
+            args.repair_display,
+        )
+        if digest([current, args.strict]) != token:
+            raise ValueError("sync plan changed while waiting for lock")
     if not path.exists() and (not apply or (root / "manifest.json").exists()):
         raise ValueError("unknown project")
     db = Journal(path, root, project, scope)
     stack.callback(db.close)
+    pending = [
+        k for (k,) in db.db.execute("SELECT key FROM state WHERE key LIKE 'switch:%'")
+    ]
+    drafts = [
+        k for (k,) in db.db.execute("SELECT key FROM state WHERE key LIKE 'draft:%'")
+    ]
+    if args.action == "recover":
+        if args.execute and c.live:
+            actions = revisions.host_actions(c, db, root, project, observe=True)
+            if actions:
+                report(
+                    pending=len(pending),
+                    host_actions=actions,
+                    desktop="pending_host_action",
+                )
+                return 1
+        if args.execute:
+            recovered = revisions.recover(c, db, root, project)
+            index(db, root, c.live)
+            remaining = db.db.execute(
+                "SELECT count(*) FROM state WHERE key LIKE 'draft:%'"
+            ).fetchone()[0]
+            report(
+                recovered=recovered,
+                host_actions=revisions.host_actions(c, db, root, project),
+                drafts=remaining,
+                retry="replan --sync with the same source" if remaining else None,
+            )
+            return int(bool(remaining))
+        else:
+            report(
+                pending=len(pending),
+                drafts=len(drafts),
+                host_actions=revisions.host_actions(c, db, root, project),
+            )
+        return 0
+    if pending:
+        raise ValueError("interrupted switch; preview recover, then recover --execute")
+    if drafts and (args.action in ("refresh", "rollback") or (apply and not args.sync)):
+        raise ValueError("pending update; replan with --sync and original source")
+    if apply and args.repair_display:
+        exp.records = {
+            key: r
+            for key, r in exp.records.items()
+            if (db.get("thread:" + key) or {}).get("id") == args.repair_display
+        }
+        if len(exp.records) != 1:
+            raise ValueError("repair target changed")
+    if drafts and apply:
+        for key in drafts:
+            draft = db.get(key)
+            rec = exp.records.get(draft["key"])
+            if not rec or revisions.changed(draft, rec):
+                report(
+                    pending_drafts=len(drafts),
+                    retry="recover or replan --sync with the same source",
+                )
+                return 1
+    if args.action == "refresh":
+        result = revisions.refresh(c, db, root, project, args.thread, args.execute)
+        report(
+            preview=not args.execute,
+            **result,
+            host_actions=revisions.host_actions(c, db, root, project),
+            desktop="pending_visual_check",
+        )
+        return int(bool(result.get("protected") or result.get("pending")))
+    if args.action == "inspect":
+        return inspect_display(c, db, root, project, args.thread)
     if args.action == "desktop":
         snapshot = json.load(sys.stdin)
         return desktop_check(snapshot, db.rows(), root)
     if args.action == "rollback":
         result = rollback(c, db, root, project, args.batch, args.execute)
-        report(preview=not args.execute, **result)
-        return int(bool(result.get("protected") or not result))
+        report(
+            preview=not args.execute,
+            **result,
+            host_actions=revisions.host_actions(c, db, root, project),
+        )
+        return int(bool(result.get("protected") or result.get("pending") or not result))
     counts = collections.Counter()
     if apply:
         for name in ["index.html", "manifest.json", "attachments.json"]:
@@ -643,15 +880,37 @@ def run(args, stack):
                 raise ValueError("edited generated file: " + name)
         write_assets(exp, db, root)
         batch = str(uuid.uuid4())
-        report(batch=batch, summary=exp.counts)
+        report(batch=batch, summary=exp.counts, report="reports/" + exp.token + ".json")
         for j, rec in enumerate(exp.records.values(), 1):
-            status = install(c, db, rec, root, project, scope, ver, batch)
+            key = "thread:" + rec["key"]
+            old = db.get(key)
+            update = (
+                args.sync
+                and old
+                and old["stage"] == "done"
+                and (args.repair_display or revisions.changed(old, rec))
+            )
+            if args.repair_display and c.check(old, root, project) == "display":
+                old = dict(old, stale_projection=True)
+            storage = "draft:" + rec["key"] if update else key
+            if update and not revisions.guard(c, old, root, project):
+                status = "protected_target"
+            else:
+                status = install(
+                    c,
+                    db,
+                    rec,
+                    root,
+                    project,
+                    scope,
+                    ver,
+                    batch,
+                    "draft:" if update else "thread:",
+                )
             if status not in ("created", "skipped"):
                 report(issue=status, record=rec["key"][:12])
-            counts[status] += 1
             if status in ("created", "skipped"):
-                key = "thread:" + rec["key"]
-                row = db.get(key)
+                row = db.get(storage)
                 row.update(
                     folder=sidecars(rec, root),
                     branches=sorted(rec["alternates"]),
@@ -662,8 +921,16 @@ def run(args, stack):
                     row["folder"] + "/" + k: sha(child(root, row["folder"] + "/" + k))
                     for k in ["main.txt"] + [x + ".txt" for x in row["branches"]]
                 }
-                db.put(key, row)
-            if j == 1 and status == "created":
+                db.put(storage, row)
+                if update:
+                    row["previous"] = old["id"]
+                    row["batch"] = batch
+                    db.put(storage, row)
+                    revisions.switch(c, db, root, project, old, row, "update")
+                    status = "pending" if c.live else "updated"
+                    report(replaced=old["id"], replacement=row["id"])
+            counts[status] += 1
+            if j == 1 and status in ("created", "updated"):
                 # Prove persistence after a fresh server before proceeding.
                 c.close()
                 c = stack.enter_context(Client(home, args.live))
@@ -677,21 +944,27 @@ def run(args, stack):
         if c.project(root) != project:
             raise ValueError("project identity changed")
     result = verify(c, db, root, project)
-    if args.ids and not result["issues"]:
+    remaining = db.db.execute(
+        "SELECT count(*) FROM state WHERE key LIKE 'draft:%'"
+    ).fetchone()[0]
+    if args.ids and not result["issues"] and not remaining:
         result["ids"] = [r["id"] for r in db.rows() if r["stage"] == "done"]
     report(
         **result,
         operations=counts,
+        host_actions=revisions.host_actions(c, db, root, project),
+        pending_drafts=remaining,
         project=project,
         desktop="pending_host_verification" if args.live else "isolated",
         **({"batch": batch, "input_errors": len(exp.errors)} if apply else {}),
     )
     return int(
         bool(
-            result["issues"]
+            remaining
+            or result["issues"]
             or result["bad_files"]
             or (apply and exp.errors)
-            or set(counts) - {"created", "skipped"}
+            or set(counts) - {"created", "skipped", "updated"}
         )
     )
 
@@ -715,6 +988,12 @@ def main():
         zipfile.BadZipFile,
         subprocess.SubprocessError,
     ) as e:
+        if isinstance(e, RuntimeError) and "active writer" in str(e):
+            report(
+                error="active_writer",
+                next_step="preview recover; check the desktop owner and idle state first",
+            )
+            return 1
         report(error=type(e).__name__, detail=str(e)[:250])
         return 2
 

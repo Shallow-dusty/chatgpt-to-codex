@@ -29,7 +29,7 @@ class DesktopProtocol(unittest.TestCase):
             source = base / "conversations.json"
             source.write_text(json.dumps([sample()]))
 
-            def run(action, *args, snapshot=None):
+            def run(action, *args, snapshot=None, code=0):
                 opts = restore.parser().parse_args(
                     [
                         action,
@@ -48,7 +48,7 @@ class DesktopProtocol(unittest.TestCase):
                     contextlib.redirect_stdout(output),
                 ):
                     status = restore.run(opts, stack)
-                self.assertEqual(status, 0, output.getvalue())
+                self.assertEqual(status, code, output.getvalue())
                 return json.loads(output.getvalue().splitlines()[-1])
 
             fake_env = lab_environment(home)
@@ -91,3 +91,41 @@ class DesktopProtocol(unittest.TestCase):
                     "codex://threads/" + result["ids"][0],
                     (root / "index.html").read_text(encoding="utf-8"),
                 )
+
+                # Live mode gives ownership of cache-visible transitions to
+                # the desktop. Simulate that client using a second native server.
+                def host_action(result, expected):
+                    self.assertEqual(
+                        [a["archived"] for a in result["host_actions"]], expected
+                    )
+                    with Client(home) as host:
+                        for action in result["host_actions"]:
+                            host.call(
+                                "thread/archive"
+                                if action["archived"]
+                                else "thread/unarchive",
+                                threadId=action["threadId"],
+                            )
+
+                old = result["ids"][0]
+                host_action(
+                    run("refresh", "--thread", old, "--execute", code=1), [True]
+                )
+                host_action(run("recover", "--execute", code=1), [False])
+                self.assertEqual(run("recover", "--execute")["recovered"], 1)
+                self.assertEqual(run("verify", "--ids")["ids"], [old])
+                item = sample()
+                item["mapping"]["y"]["message"]["content"]["parts"] = [
+                    "A changed source"
+                ]
+                source.write_text(json.dumps([item]))
+                plan = run("plan", "--sync")["plan"]
+                pending = run("apply", "--sync", "--expect", plan, code=1)
+                self.assertEqual(pending["operations"], {"pending": 1})
+                host_action(pending, [True])
+                self.assertEqual(run("recover", "--execute")["recovered"], 1)
+                self.assertNotEqual(run("verify", "--ids")["ids"], [old])
+                undo = run("rollback", "--batch", pending["batch"], "--execute", code=1)
+                host_action(undo, [False, True])
+                self.assertEqual(run("recover", "--execute")["recovered"], 1)
+                self.assertEqual(run("verify", "--ids")["ids"], [old])

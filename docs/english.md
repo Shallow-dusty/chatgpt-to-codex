@@ -4,11 +4,13 @@ Restore a ChatGPT export into a local Codex desktop project, with a separate res
 
 ## Install
 
-Paste this into Codex.
+Paste this line into Codex to install the pinned release.
 
 ```text
-$skill-installer Install https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.2.1/skills/chatgpt-to-codex
+$skill-installer Install https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.3.0/skills/chatgpt-to-codex
 ```
+
+For a manual installation, download the [v0.3.0 ZIP](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/download/v0.3.0/chatgpt-to-codex-v0.3.0.zip), verify its checksum against [SHA256SUMS](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/download/v0.3.0/SHA256SUMS) and extract it into the skills folder in your Codex home. Back up any previous installation first. Check that doctor reports skill version 0.3.0.
 
 Start a new chat after installation. Restart Codex if the skill is missing. Check compatibility with a synthetic local import before using a personal archive.
 
@@ -29,7 +31,13 @@ On macOS run the following command.
 python3 "${CODEX_HOME:-$HOME/.codex}/skills/chatgpt-to-codex/scripts/restore.py" probe
 ```
 
-Alternatively, extract the [standalone skill ZIP](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/tag/v0.2.1) under the skills folder in your Codex home. Check that `skills/chatgpt-to-codex/SKILL.md` exists. Back up a previous installation before replacing it.
+## Updates and recovery
+
+Use `--strict` on both plan and apply to reject recognized leftover markers. Review the complete local report under `reports/`. Formulas and code are handled separately, images reference local files and interactive cards become static text. Keep the restored project in its original location.
+
+Use `plan --sync` and `apply --sync` with the same source, destination and mode. Changed records receive new IDs and previous versions are archived. Local edits are protected. Rollback restores prior IDs for updates. Use `inspect` to compare saved and displayed histories. A single `--repair-display ID` with sync allows a checked replacement. Use `refresh --thread ID` only for a stale desktop view after checking the underlying history.
+
+For live transitions, the host must process authorized `host_actions` in order. Run `recover --execute` after each stage, including while the refreshed thread is archived. Recheck ID, project and visible contents. An exit code of 1 can mean pending host actions. The CLI cannot attest to a visible window.
 
 ## Use
 

@@ -14,7 +14,10 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
 
+from media import image_type
 from platform_support import is_link
+from references import label, residuals, sandbox_urls
+from references import render as render_references
 
 MIB = 1024**2
 CHAT = re.compile(r"conversations(?:[-_]\d+)?\.json$")
@@ -108,7 +111,7 @@ def publish(path, write, expected=None):
 
 def save(path, body):
     data = body.encode()
-    publish(path, lambda f: f.write(data), hashlib.sha256(data).hexdigest())
+    publish(path, lambda f, data=data: f.write(data), hashlib.sha256(data).hexdigest())
 
 
 class Archive:
@@ -225,11 +228,14 @@ def branch(c, leaf):
 
 
 class Assets:
-    def __init__(self, archive, counts):
+    def __init__(self, archive, counts, target=None):
+        self.target = target
         self.files = {}
         self.lookup = {}
+        self.images = set()
+        self.generated = {}
         self.names = defaultdict(set)
-        records = archive.read("library_files.json", [])
+        records = list(archive.read("library_files.json", []) or [])
         if not records:
             records = [
                 {"file_id": n.removesuffix(".dat"), "file_name": v}
@@ -237,11 +243,27 @@ class Assets:
                     "conversation_asset_file_names.json", {}
                 ).items()
             ]
+        # Some personal exports put file-...-name.png next to the JSON and
+        # omit the library table. Only accept uniquely identifiable members.
+        known = {x.get("file_id") for x in records}
+        extras = defaultdict(list)
+        for member in getattr(archive, "sizes", {}):
+            match = re.fullmatch(
+                r"(file[-_][A-Za-z0-9]+)(?:[-_](.+)|(\.[a-zA-Z0-9]{2,5}))",
+                PurePosixPath(member).name,
+            )
+            if match and match[1] not in known and not member.endswith(".dat"):
+                extras[match[1]].append((member, match[2] or match[1] + match[3]))
+        members = {}
+        for fid, choices in extras.items():
+            if len(choices) == 1:
+                members[fid], name = choices[0]
+                records.append({"file_id": fid, "file_name": name})
         for row in records:
             fid = row.get("file_id")
             if not fid:
                 continue
-            n = safe(fid + ".dat")
+            n = safe(members.get(fid, fid + ".dat"))
             if n not in archive.sizes:
                 if row.get("state") == "ready":
                     raise ValueError("ready asset missing")
@@ -254,14 +276,28 @@ class Assets:
             name = row.get("file_name") or fid
             with archive.open(n) as f:
                 h, size = stream(f)
+            with archive.open(n) as f:
+                ext = image_type(f.read(16))
+            if ext and not name.lower().endswith(
+                (ext, ".jpeg" if ext == ".jpg" else ext)
+            ):
+                name += ext
             rel = "attachments/" + h[:20] + "-" + filename(name)
+            if ext:
+                self.images.add(rel)
             self.files[fid] = dict(path=rel, sha=h, size=size, member=n)
             lib = row.get("id")
             for key in [fid, lib.get("id") if isinstance(lib, dict) else lib]:
                 if key:
-                    self.lookup[key] = rel
+                    self.lookup[key] = rel if self.lookup.get(key, rel) == rel else None
             self.names[name].add(rel)
+            if row.get("file_name"):
+                self.names[row["file_name"]].add(rel)
             counts["assets"] += 1
+
+    def destination(self, rel):
+        # Codex Desktop resolves local media from absolute workspace paths.
+        return (self.target / rel).as_posix() if getattr(self, "target", None) else rel
 
     def render(self, m, counts):
         role = m["author"]["role"]
@@ -299,7 +335,7 @@ class Assets:
                     counts["transcripts"] += 1
                 elif kind == "image_asset_pointer":
                     key = part.get("asset_pointer", "").split("://")[-1]
-                    if key in self.lookup:
+                    if self.lookup.get(key):
                         links.append(self.lookup[key])
                     else:
                         missing.append(("生成图片 " if generated else "图片 ") + key)
@@ -319,7 +355,11 @@ class Assets:
         if generated and not links and not missing:
             return
         body = "\n".join(text)
-        for url in re.findall(r"sandbox:[^\n)]+", body):
+        if role == "assistant" and not generated:
+            body = render_references(
+                body, meta, counts, media=self, attachments=links, missing=missing
+            )
+        for url in sandbox_urls(body) if role == "user" else []:
             name = unquote(url).rsplit("/", 1)[-1]
             choices = self.names.get(name, set())
             if len(choices) == 1:
@@ -328,9 +368,15 @@ class Assets:
                 missing.append(name)
         if links:
             counts["linked"] += len(set(links))
-            body += "\n\n本地附件　" + " · ".join(
-                f"[{Path(p).name[21:]}](<{p}>)" for p in dict.fromkeys(links)
-            )
+            for p in dict.fromkeys(links):
+                if "(<" + self.destination(p) + ">)" in body:
+                    continue
+                md = f"[{label(Path(p).name[21:])}](<{self.destination(p)}>)"
+                if p in self.images:
+                    body += "\n\n!" + md
+                    counts["inline_images"] += 1
+                else:
+                    body += "\n\n本地附件　" + md
         if missing:
             counts["unresolved"] += len(set(missing))
             body += "\n\n〔未定位原件　" + "、".join(dict.fromkeys(missing)) + "〕"
@@ -370,6 +416,8 @@ def convert(c, namespace, assets, group, counts):
             if role not in ("user", "assistant"):
                 raise ValueError("unsupported group role")
             x = m.get("text") or ""
+            if role == "assistant":
+                x = render_references(x, m.get("metadata") or {}, counts)
             if m.get("attachments"):
                 x += (
                     "\n〔群聊附件引用　"
@@ -412,13 +460,16 @@ def convert(c, namespace, assets, group, counts):
 
 
 class Export:
-    def __init__(self, src, nested, stack):
+    def __init__(self, src, nested, stack, target=None):
+        self.target = target
         self.assets = []
         self.sources = {}
         self.records = {}
         self.counts = Counter()
         self.files = {}
         self.errors = []
+        self.warnings = []
+        self.generated = {}
         self.stack = stack
         self.scan(Archive(src, stack), nested)
         self.counts.update(
@@ -445,6 +496,9 @@ class Export:
                 sorted((n, v[1]["sha"]) for n, v in self.files.items()),
                 self.assets,
                 sorted(self.sources),
+                sorted(self.generated),
+                self.counts,
+                self.warnings,
                 self.errors,
             ]
         )
@@ -464,7 +518,7 @@ class Export:
             for p in meta.get("projects", [])
             for cid in p.get("conversation_ids", [])
         }
-        assets = Assets(a, self.counts)
+        assets = Assets(a, self.counts, self.target)
         self.assets.extend(
             dict(namespace=ns, id=fid, **info) for fid, info in assets.files.items()
         )
@@ -473,7 +527,8 @@ class Export:
 
         def add(c, group=False):
             try:
-                r = convert(c, ns, assets, group, self.counts)
+                stats = Counter()
+                r = convert(c, ns, assets, group, stats)
                 r["source_project"] = projects.get(r["source"]) or c.get(
                     "conversation_template_id"
                 )
@@ -484,6 +539,33 @@ class Export:
                     self.counts["duplicates"] += 1
                 else:
                     self.records[r["key"]] = r
+                    self.counts.update(stats)
+                    for route, rows in [("main", r["rows"]), *r["alternates"].items()]:
+                        for i, (_, role, body) in enumerate(rows, 1):
+                            count = residuals(body) if role == "assistant" else 0
+                            if count:
+                                self.counts["residual_markers"] += count
+                                self.warnings.append(
+                                    dict(
+                                        record=r["key"][:12],
+                                        branch=route[:12],
+                                        message=i,
+                                        kind="residual",
+                                        count=count,
+                                    )
+                                )
+                    for field in (
+                        "unresolved",
+                        "web_refs_unmapped",
+                        "file_citations_unmapped",
+                        "svg_fallback",
+                    ):
+                        if stats[field]:
+                            self.warnings.append(
+                                dict(
+                                    record=r["key"][:12], kind=field, count=stats[field]
+                                )
+                            )
             except (
                 ValueError,
                 KeyError,
@@ -517,6 +599,7 @@ class Export:
                 add(c)
         for c in a.read("group_chats.json", {}).get("chats", []):
             add(c, True)
+        self.generated.update(assets.generated)
         for name, paths in sorted(assets.names.items()):
             if not re.match(r"^chatgpt[-_]export.*\.zip$", name, re.IGNORECASE):
                 continue
@@ -530,6 +613,12 @@ class Export:
                     self.scan(Archive(sub, self.stack), False)
 
     def materialize(self, root):
+        for path, data in self.generated.items():
+            publish(
+                child(root, path),
+                lambda f, data=data: f.write(data),
+                hashlib.sha256(data).hexdigest(),
+            )
         for name, (a, info) in (self.files | self.sources).items():
             with a.open(info["member"]) as f:
                 publish(child(root, name), lambda out: stream(f, out), info["sha"])

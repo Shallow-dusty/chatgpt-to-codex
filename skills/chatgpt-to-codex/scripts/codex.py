@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import queue
@@ -213,6 +214,32 @@ def identity(home, live):
     )
 
 
+def original_or_settings(path, checksum):
+    """Only accept a byte-identical receipt prefix and trailing settings events."""
+    if sha(path) == checksum:
+        return True
+    h = hashlib.sha256()
+    found = False
+    try:
+        with path.open("rb") as stream:
+            for line in stream:
+                if found:
+                    item = json.loads(line)
+                    if (
+                        not isinstance(item, dict)
+                        or item.get("type") != "event_msg"
+                        or (item.get("payload") or {}).get("type")
+                        != "thread_settings_applied"
+                    ):
+                        return False
+                else:
+                    h.update(line)
+                    found = h.hexdigest() == checksum
+    except (ValueError, AttributeError):
+        return False
+    return found
+
+
 class Client:
     def __init__(self, home, live=False):
         self.home = home
@@ -235,7 +262,7 @@ class Client:
         try:
             response = self.call(
                 "initialize",
-                clientInfo=dict(name="chatgpt_to_codex", version="0.2.1"),
+                clientInfo=dict(name="chatgpt_to_codex", version="0.3.0"),
                 capabilities={"experimentalApi": True},
             )
             self._write({"method": "initialized"})
@@ -273,6 +300,8 @@ class Client:
             "thread/metadata/update",
             "thread/unsubscribe",
             "thread/delete",
+            "thread/archive",
+            "thread/unarchive",
             "thread/list",
         }:
             raise ValueError("not a storage operation")
@@ -341,11 +370,13 @@ class Client:
             )
         return matches[0]["id"]
 
-    def check(self, row, root, project):
+    def check(self, row, root, project, archived=False):
         path = child(self.home, local_path(row["id"], row["start"]))
+        if archived:
+            path = child(self.home, "archived_sessions/" + path.name)
         if not path.is_file():
             return "missing"
-        if sha(path) != row["checksum"]:
+        if not original_or_settings(path, row["checksum"]):
             return "changed"
         if model_digest(path) != row["model"]:
             return "model"
