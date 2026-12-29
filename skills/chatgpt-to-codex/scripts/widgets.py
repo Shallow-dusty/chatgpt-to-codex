@@ -6,6 +6,7 @@ import re
 ROOT = re.compile(
     r"(?m)^(?:<(box|card|grid|row|list|table|svg)(?=[ >])|\{@body\s|<MapWidgetV2\s)"
 )
+DESTINATION = re.compile(r"\]\(<[^<>\n\r]+>\)")
 OPEN = re.compile(r"<(/?)([a-zA-Z][\w-]*)\b")
 STRING = re.compile(r'"(?:[^"\\]|\\.)*"')
 WRITING = re.compile(r'<WritingBlock\b[^<>]*\bid="\d+"[^<>]*>|</WritingBlock>')
@@ -167,8 +168,11 @@ def static_block(s, m):
                 return i, out
         else:
             end = i + 1
+            # Keep Markdown destinations intact inside a card. In particular,
+            # </absolute/path> is an image target, not a closing layout tag.
             while end < len(s) and s[end] not in "<{":
-                end += 1
+                link = DESTINATION.match(s, end) if s[end] == "]" else None
+                end = link.end() if link else end + 1
             out.extend(x.strip() for x in s[i:end].splitlines() if x.strip())
             i = end
     return None

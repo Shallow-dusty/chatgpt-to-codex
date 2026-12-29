@@ -139,6 +139,23 @@ class Managed(unittest.TestCase):
         path.write_bytes(b"changed")
         self.assertEqual(self.runcli("verify", code=1)["bad_files"], 1)
 
+    def test_svg_in_nested_card_preserves_destination(self):
+        value = fixtures.sample()
+        self.root = self.base / "project with spaces"
+        value["mapping"]["y"]["message"]["content"]["parts"] = [
+            '<card gap={1}>\n  <box gap={1}>\n'
+            '    <svg width="40" height="10"><rect width="20" height="8"/></svg>\n'
+            "  </box>\n</card>"
+        ]
+        self.save([value])
+        self.assertEqual(self.apply()["verified"], 1)
+        path = next((self.root / "attachments").glob("*-diagram.svg"))
+        body = (self.root / self.manifest()[0]["folder"] / "main.txt").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(f"![图示](<{path.as_posix()}>)", body)
+        self.assertNotIn("<card", body)
+
     def test_strict_and_inspection(self):
         value = fixtures.sample()
         value["mapping"]["y"]["message"]["content"]["parts"] = [

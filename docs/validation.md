@@ -4,7 +4,7 @@
 
 构建脚本只使用 Python 标准库。运行 `python3 scripts/package.py` 生成安装包及单独的回归包。两个 ZIP 仅从明确列出的文件构建，校验归档中每个文件与源码的内容。安装包不含测试、会话、历史数据库或用户配置。
 
-### 验证范围
+### 发布前验证范围
 
 | 检查 | 结果 |
 | --- | --- |
@@ -16,7 +16,9 @@
 | Windows 11 x64 26H2 实机 | Windows PowerShell 5.1，Scoop Python 3.14.7，商店版 Codex CLI 0.180.0-alpha.5.1。49 项全部通过，零跳过，含目录联接、会话更新、中断恢复和回滚。用例耗时 86.902 秒，不含批量测试 |
 | Windows 批量与补测 | 261 个会话、2,088 条消息全部读回，重复导入跳过 261 条，撤销后会话和消息均为 0。中文和空格路径下另验 PNG、SVG 文件引用、公式、代码保护、同 ID 刷新和追加一轮后的版本回退，回退后原 ID 与正文一致 |
 
-2026-12-29 的 Windows 回归使用原生 PowerShell 在独立临时目录中运行。回归包 SHA-256 为 `8fd86e9a558bd6e549499b84d0abb7aa3d889add557029439a057475c2f3cac0`。只用合成数据和本机回环模拟续聊。已清理临时文件。桌面交接在测试中由第二个原生服务模拟，未操作 Windows 图形界面。
+2026-12-29 的 Windows 实机验证使用原生 PowerShell 在独立临时目录中运行。该轮 49 项用例对应的候选回归包 SHA-256 为 `8fd86e9a558bd6e549499b84d0abb7aa3d889add557029439a057475c2f3cac0`。只用合成数据和本机回环模拟续聊。已清理临时文件。桌面交接在测试中由第二个原生服务模拟，未操作 Windows 图形界面。
+
+发布包另增加了嵌套卡片中的 SVG 图片路径回归用例，共 50 项。该用例核对带空格的完整 Markdown 路径，防止卡片解析器把图片地址误识别为标签。发布包的校验值见对应 Release 的 `SHA256SUMS`。
 
 执行 `python3 -m unittest discover -s tests -v` 和 `python3 tests/batch_smoke.py skills/chatgpt-to-codex/scripts/restore.py` 可复现自动化测试。Windows 使用解压后的回归包，在原生 PowerShell 中运行 `& .\tests\windows-regression.ps1`。脚本不安装依赖，不更改执行策略，先检查版本，再执行隔离探测、用例和批量回归。
 
