@@ -7,7 +7,7 @@ try {
     $Doctor = & $Restore doctor
     if ($LASTEXITCODE) { throw 'Runtime discovery failed' }
     $Runtime = $Doctor | ConvertFrom-Json
-    if ($Runtime.skill -ne '0.3.0') { throw 'Wrong skill version' }
+    if ($Runtime.skill -ne '0.3.1') { throw 'Wrong skill version' }
     Write-Output "Python $($Runtime.python), Codex $($Runtime.codex)"
     & $Restore probe
     if ($LASTEXITCODE) { throw 'Probe failed' }

@@ -262,7 +262,7 @@ class Client:
         try:
             response = self.call(
                 "initialize",
-                clientInfo=dict(name="chatgpt_to_codex", version="0.3.0"),
+                clientInfo=dict(name="chatgpt_to_codex", version="0.3.1"),
                 capabilities={"experimentalApi": True},
             )
             self._write({"method": "initialized"})

@@ -17,6 +17,8 @@ def location(c, row, archived=False):
 
 
 def branch_change(old, rec):
+    if old.get("adopted") or old.get("compact"):
+        return old["alternate_digest"] != digest(rec["alternates"])
     return bool(
         old.get("folder")
         and not old["folder"].endswith(
@@ -75,13 +77,16 @@ def preview(home, root, path, records, scope, ver, binding, source, repair=None)
             stats["new"] += 1
         elif old["stage"] != "done":
             stats["resume"] += 1
-        elif changed(old, rec) or repair:
+        elif changed(old, rec) or repair or old.get("adopted"):
             p = child(home, local_path(old["id"], old["start"]))
             guarded = (
                 not p.is_file()
                 or not original_or_settings(p, old["checksum"])
                 or not intact(old, root)
             )
+            if not guarded and not repair and not changed(old, rec):
+                stats["same"] += 1
+                continue
             stats["protected" if guarded else "update"] += 1
             diffs.append(
                 dict(

@@ -14,6 +14,7 @@ files = [
     *(
         skill / "scripts" / (name + ".py")
         for name in (
+            "adopt",
             "codex",
             "export",
             "media",
@@ -31,6 +32,7 @@ tests = [
         root / "tests" / (name + ".py")
         for name in (
             "batch_smoke",
+            "test_adoption",
             "test_continuation",
             "test_host",
             "test_platform",
@@ -43,8 +45,8 @@ tests = [
 ]
 assert all(f.is_file() and not f.is_symlink() for f in files + tests)
 for name, assets, prefix in [
-    ("chatgpt-to-codex-v0.3.0.zip", files, root / "skills"),
-    ("chatgpt-to-codex-v0.3.0-regression.zip", files + tests, root),
+    ("chatgpt-to-codex-v0.3.1.zip", files, root / "skills"),
+    ("chatgpt-to-codex-v0.3.1-regression.zip", files + tests, root),
 ]:
     p = dist / name
     with zipfile.ZipFile(p, "w") as z:

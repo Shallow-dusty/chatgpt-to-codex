@@ -1,4 +1,4 @@
-# ChatGPT to Codex · v0.3.0
+# ChatGPT to Codex · v0.3.1
 
 将本地 ChatGPT 导出包恢复为 Codex 桌面项目。每个会话单独显示，可以从原来的问答继续聊。支持 ZIP、解压目录和 `conversations.json`，保留附件、分支文本和语音转写。
 
@@ -17,15 +17,15 @@ Windows 使用本机 PowerShell 和本地磁盘路径。首次恢复请让工具
 
 ## 安装
 
-把以下一行发给 Codex，安装固定版本 **v0.3.0**。
+把以下一行发给 Codex，安装固定版本 **v0.3.1**。
 
 ```text
-$skill-installer 请安装 https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.3.0/skills/chatgpt-to-codex
+$skill-installer 请安装 https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.3.1/skills/chatgpt-to-codex
 ```
 
-手动安装可从 [GitHub Releases](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/tag/v0.3.0) 下载 [Skill 安装包](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/download/v0.3.0/chatgpt-to-codex-v0.3.0.zip)，使用同页的 `SHA256SUMS` 校验。取出其中的 `chatgpt-to-codex` 目录，放进 Codex 主目录下的 `skills/`。若已有旧版，请先备份，避免混合两版脚本。也可以从当前项目内直接使用。脚本只依赖 Python 标准库。
+手动安装可从 [GitHub Releases](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/tag/v0.3.1) 下载 [Skill 安装包](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/download/v0.3.1/chatgpt-to-codex-v0.3.1.zip)，使用同页的 `SHA256SUMS` 校验。取出其中的 `chatgpt-to-codex` 目录，放进 Codex 主目录下的 `skills/`。若已有旧版，请先备份，避免混合两版脚本。也可以从当前项目内直接使用。脚本只依赖 Python 标准库。
 
-在新对话输入 `$chatgpt-to-codex`。运行 `doctor` 核对 skill 字段为 `0.3.0`。
+在新对话输入 `$chatgpt-to-codex`。运行 `doctor` 核对 skill 字段为 `0.3.1`。
 
 ### Windows 安装检查
 
@@ -91,6 +91,22 @@ $chatgpt-to-codex 将 ~/Downloads/chatgpt-export.zip 恢复到 ~/Documents/ChatG
 
 公式在代码之外转为 Markdown 数学格式。常用位图在签名检查后以内嵌图片显示。静态 SVG 只输出允许的图形元素和属性，脚本及动态模板不执行。复杂图表尽量保留标签。缺失或歧义附件保留说明，原始导出不变。桌面图片使用当前项目的绝对路径，移动目录会影响链接。
 
+## 旧项目无损接管
+
+已有 `清单.json` 和 `Codex JSONL/` 的项目，可以用原始完整导出建立管理回执。接管验证会话身份、归属、模型和原生显示内容、主线与分支记录以及本地附件。只新增管理文件，不重导会话。缺失、重复或有冲突时整批停止。仅有新导出时请先找回与旧清单匹配的原包。
+
+```text
+$chatgpt-to-codex 用原导出 ~/Downloads/original.zip 接管 ~/Documents/ChatGPT-History，保留所有原 ID。完成后用原包预览增量，确认没有重复。
+```
+
+接管后可在同一项目直接使用新导出。相同来源账号的其他旧会话即使没有出现在这次导出中，仍会保留。
+
+```text
+$chatgpt-to-codex 将 ~/Downloads/latest.zip 增量同步到当前已接管项目。先核对新增、变化和冲突，保护我已续聊的记录。
+```
+
+目录里的中文清单和记录保留为接管时的快照，`manifest.json` 和 `index.html` 跟踪后续版本。管理标记为 `.chatgpt-restore`，回执位于 `CODEX_HOME/chatgpt-to-codex/`。保留原目录及回执，回滚新增批次不能删除接管基线。
+
 ## 增量更新与恢复
 
 | 目标 | 用法 |
@@ -102,7 +118,7 @@ $chatgpt-to-codex 将 ~/Downloads/chatgpt-export.zip 恢复到 ~/Documents/ChatG
 | 从中断恢复 | `recover` 预览待办，`recover --execute` 在核验后推进。未完成的草稿需同一来源重试。 |
 | 撤销更新 | `rollback --batch ID` 预览。新增项按回执撤销，更新项恢复先前 ID 并归档新版。 |
 
-上述命令均需目标及原模式。更新使用可回退版本，变化的会话获得新 ID，通过验证后才归档旧版。没有出现在新导出中的会话原样保留。不会自动合并本地续聊或接管没有回执的旧项目。正式模式出现 `host_actions` 时依照 [Skill 的交接流程](skills/chatgpt-to-codex/SKILL.md) 在桌面端执行并核验。
+上述命令均需目标及原模式。更新使用可回退版本，变化的会话获得新 ID，通过验证后才归档旧版。没有出现在新导出中的会话原样保留。不会自动合并本地续聊。正式模式出现 `host_actions` 时依照 [Skill 的交接流程](skills/chatgpt-to-codex/SKILL.md) 在桌面端执行并核验。
 
 ## 从源码测试
 

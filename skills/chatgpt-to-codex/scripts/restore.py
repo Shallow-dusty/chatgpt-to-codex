@@ -18,6 +18,7 @@ import zipfile
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
+import adopt
 import revisions
 from codex import Client, encode, expected, identity, local_path, rollout, uid
 from export import Export, canonical, child, digest, publish, save, sha
@@ -114,12 +115,12 @@ class Journal:
         self.db.close()
 
 
-def receipt(rec, batch):
+def receipt(rec, batch, *, existing_id=None):
     return dict(
         key=rec["key"],
         source=rec["source"],
         title=rec["title"],
-        id=uid(rec["start"]),
+        id=existing_id or uid(rec["start"]),
         start=rec["start"],
         fingerprint=rec["fingerprint"],
         batch=batch,
@@ -196,15 +197,34 @@ def display(rows):
     )
 
 
-def sidecars(rec, root):
-    folder = child(
-        root,
-        "records/" + rec["key"] + "/" + digest([rec["fingerprint"], rec["alternates"]]),
-    )
+def branch_files(row):
+    """Keep branch IDs independent of their portable on-disk names."""
+    return [
+        f"b{i}.txt" if row.get("compact") else key + ".txt"
+        for i, key in enumerate(row.get("branches", []), 1)
+    ]
+
+
+def sidecars(rec, root, row):
+    branches = sorted(rec["alternates"])
+    if not row.get("folder"):
+        version = digest([rec["fingerprint"], rec["alternates"]])
+        if os.name == "nt":
+            # Three 64-character components already exceed MAX_PATH with
+            # ordinary user temp directories. Keep the full identity in the
+            # receipt and bind the directory to both conversation and version.
+            row["compact"] = True
+            row["alternate_digest"] = digest(rec["alternates"])
+            folder = "records/v/" + digest([rec["key"], version])
+        else:
+            folder = "records/" + rec["key"] + "/" + version
+        row.update(folder=folder, branches=branches)
+    if row["branches"] != branches:
+        raise ValueError("branch mapping mismatch")
+    folder = child(root, row["folder"])
     save(child(folder, "main.txt"), display(rec["rows"]))
-    for k, rows in rec["alternates"].items():
-        save(child(folder, k + ".txt"), display(rows))
-    return folder.relative_to(root).as_posix()
+    for key, name in zip(branches, branch_files(row), strict=True):
+        save(child(folder, name), display(rec["alternates"][key]))
 
 
 def replace(root, name, body, db):
@@ -250,8 +270,14 @@ def index(db, root, live):
             if r.get("folder")
             else []
         )
-        for j, k in enumerate(r.get("branches", []), 1):
-            links.append(f'<a href="{r["folder"]}/{k}.txt">分支 {j}</a>')
+        for j, k in enumerate(branch_files(r) if r.get("folder") else [], 1):
+            links.append(f'<a href="{r["folder"]}/{k}">分支 {j}</a>')
+        if r.get("adopted"):
+            links = [
+                '<a href="' + html.escape(r["legacy_main"], quote=True) + '">文字</a>'
+            ]
+            for j, name in enumerate(r["legacy_branches"].values(), 1):
+                links.append(f'<a href="{html.escape(name, quote=True)}">分支 {j}</a>')
         page.append(f"<li>{title} · {r['count']} 条　{tag}　{' · '.join(links)}</li>")
     replace(root, "index.html", "\n".join(page + ["</ol></html>"]), db)
     replace(root, "manifest.json", canonical(rows), db)
@@ -350,6 +376,9 @@ def rollback(c, db, root, project, batch, execute):
         raise ValueError("specify the exact batch")
     for row in db.rows():
         if row["batch"] != batch or row["stage"] == "removed":
+            continue
+        if row.get("adopted"):
+            counts["protected"] += 1
             continue
         key = "thread:" + row["key"]
         if (
@@ -610,6 +639,7 @@ def parser():
             "verify",
             "rollback",
             "legacy-audit",
+            "adopt",
             "probe",
             "doctor",
         ],
@@ -666,7 +696,7 @@ def run(args, stack):
     ver = version()
     if args.action == "doctor":
         report(
-            skill="0.3.0",
+            skill="0.3.1",
             python=sys.version.split()[0],
             python_executable=sys.executable,
             codex=ver,
@@ -706,7 +736,7 @@ def run(args, stack):
         raise ValueError("--sync is a plan/apply option")
     scope = identity(home, args.live)
     binding = digest([path_key(home), path_key(root), scope, args.live])
-    if args.action in ("plan", "apply", "prepare"):
+    if args.action in ("plan", "apply", "prepare", "adopt"):
         if not args.source:
             raise ValueError("--source required")
         src = args.source.expanduser().resolve()
@@ -718,6 +748,32 @@ def run(args, stack):
         ):
             raise ValueError("source overlaps destination")
         exp = Export(src, args.nested, stack, root)
+        if args.action == "adopt":
+            if args.strict and exp.counts["residual_markers"]:
+                raise ValueError("residual markers in adoption source")
+            if not args.live:
+                lab_home(home, False)
+            if args.execute:
+                base.mkdir(mode=0o700, exist_ok=True)
+                stack.enter_context(locked(base))
+            c = stack.enter_context(Client(home, args.live))
+            project = c.project(root)
+            return adopt.run(
+                args,
+                c,
+                root,
+                project,
+                scope,
+                exp,
+                binding,
+                path,
+                journal=Journal,
+                receipt=receipt,
+                index=index,
+                verify=verify,
+                report=report,
+            )
+        adopt.normalize(exp, path, root, scope)
         extra = {}
         if args.sync:
             if not path.is_file():
@@ -792,6 +848,13 @@ def run(args, stack):
         raise ValueError("unknown project")
     db = Journal(path, root, project, scope)
     stack.callback(db.close)
+    adoption = db.get("adoption")
+    if adoption and not adoption["ready"]:
+        raise ValueError("incomplete adoption; repeat adopt with the original export")
+    if adoption and (
+        apply or (args.execute and args.action in ("recover", "refresh", "rollback"))
+    ):
+        adopt.validate_shared(root, db.get)
     pending = [
         k for (k,) in db.db.execute("SELECT key FROM state WHERE key LIKE 'switch:%'")
     ]
@@ -878,9 +941,26 @@ def run(args, stack):
             file = child(root, name)
             if file.exists() and db.get("generated:" + name) not in (None, sha(file)):
                 raise ValueError("edited generated file: " + name)
-        write_assets(exp, db, root)
+        # A no-op sync on an adopted archive should not duplicate old source
+        # files or issue a second set of generated transcripts.
+        if (
+            not adoption
+            or args.repair_display
+            or any(
+                not (existing := db.get("thread:" + r["key"]))
+                or existing["stage"] != "done"
+                or revisions.changed(existing, r)
+                for r in exp.records.values()
+            )
+        ):
+            write_assets(exp, db, root)
         batch = str(uuid.uuid4())
-        report(batch=batch, summary=exp.counts, report="reports/" + exp.token + ".json")
+        report_path = "reports/" + exp.token + ".json"
+        report(
+            batch=batch,
+            summary=exp.counts,
+            report=report_path if report_path in (db.get("reports") or {}) else None,
+        )
         for j, rec in enumerate(exp.records.values(), 1):
             key = "thread:" + rec["key"]
             old = db.get(key)
@@ -909,17 +989,19 @@ def run(args, stack):
                 )
             if status not in ("created", "skipped"):
                 report(issue=status, record=rec["key"][:12])
+            if status == "skipped" and old and old.get("adopted") and not update:
+                counts[status] += 1
+                continue
             if status in ("created", "skipped"):
                 row = db.get(storage)
+                sidecars(rec, root, row)
                 row.update(
-                    folder=sidecars(rec, root),
-                    branches=sorted(rec["alternates"]),
                     source_project=rec["source_project"],
                     archived=rec["archived"],
                 )
                 row["copies"] = {
                     row["folder"] + "/" + k: sha(child(root, row["folder"] + "/" + k))
-                    for k in ["main.txt"] + [x + ".txt" for x in row["branches"]]
+                    for k in ["main.txt", *branch_files(row)]
                 }
                 db.put(storage, row)
                 if update:

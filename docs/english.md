@@ -7,10 +7,10 @@ Restore a ChatGPT export into a local Codex desktop project, with a separate res
 Paste this line into Codex to install the pinned release.
 
 ```text
-$skill-installer Install https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.3.0/skills/chatgpt-to-codex
+$skill-installer Install https://github.com/Shallow-dusty/chatgpt-to-codex/tree/v0.3.1/skills/chatgpt-to-codex
 ```
 
-For a manual installation, download the [v0.3.0 ZIP](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/download/v0.3.0/chatgpt-to-codex-v0.3.0.zip), verify its checksum against [SHA256SUMS](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/download/v0.3.0/SHA256SUMS) and extract it into the skills folder in your Codex home. Back up any previous installation first. Check that doctor reports skill version 0.3.0.
+For a manual installation, download the [v0.3.1 ZIP](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/download/v0.3.1/chatgpt-to-codex-v0.3.1.zip), verify its checksum against [SHA256SUMS](https://github.com/Shallow-dusty/chatgpt-to-codex/releases/download/v0.3.1/SHA256SUMS) and extract it into the skills folder in your Codex home. Back up any previous installation first. Check that doctor reports skill version 0.3.1.
 
 Start a new chat after installation. Restart Codex if the skill is missing. Check compatibility with a synthetic local import before using a personal archive.
 
@@ -30,6 +30,12 @@ On macOS run the following command.
 ```sh
 python3 "${CODEX_HOME:-$HOME/.codex}/skills/chatgpt-to-codex/scripts/restore.py" probe
 ```
+
+## Adopt an existing project
+
+For projects with the legacy Chinese manifest, snapshots and transcripts, use the original complete export with `adopt --source EXPORT --target PROJECT --live`. Include `--nested` for a nested backup. After checking the preview, repeat with `--execute --expect PLAN`. All original IDs and files remain in place. Adoption cannot authorize deletion of pre-existing threads.
+
+Verify the IDs and replay `plan --sync` on the same archive before switching to future exports. Later changes receive new version IDs. Retain the original files, project path and the receipt database under CODEX_HOME. A missing source conversation does not delete its local history.
 
 ## Updates and recovery
 

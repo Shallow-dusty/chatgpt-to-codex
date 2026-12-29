@@ -143,7 +143,7 @@ class Managed(unittest.TestCase):
         value = fixtures.sample()
         self.root = self.base / "project with spaces"
         value["mapping"]["y"]["message"]["content"]["parts"] = [
-            '<card gap={1}>\n  <box gap={1}>\n'
+            "<card gap={1}>\n  <box gap={1}>\n"
             '    <svg width="40" height="10"><rect width="20" height="8"/></svg>\n'
             "  </box>\n</card>"
         ]
@@ -347,3 +347,45 @@ class Managed(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "matching managed ID"):
             self.runcli("plan", *args[:-1], "no-such-thread")
+
+    def test_long_windows_branch_paths_and_index(self):
+        # The original folder/key/version/branch layout exceeded 260 chars.
+        self.root = self.base / ("example-" + "x" * 54)
+        data = fixtures.sample()
+        data["mapping"]["extra"] = {
+            "parent": "a",
+            "message": {
+                "author": {"role": "assistant"},
+                "content": {"content_type": "text", "parts": ["EXTRA"]},
+            },
+        }
+        self.save([data])
+        self.assertEqual(self.apply()["verified"], 1)
+        row = self.manifest()[0]
+        page = (self.root / "index.html").read_text(encoding="utf-8")
+        paths = [n for n in row["copies"] if not n.endswith("/main.txt")]
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(len(row["branches"]), 2)
+        self.assertTrue(all(len(key) == 64 for key in row["branches"]))
+        for path in paths:
+            self.assertIn(f'href="{path}"', page)
+            self.assertTrue((self.root / path).is_file())
+            if sys.platform == "win32":
+                self.assertLess(
+                    len(str(self.root / path).encode("utf-16-le")) // 2, 260
+                )
+        self.assertEqual(self.sync()["operations"], {"skipped": 1})
+        self.assertEqual(self.manifest()[0], row)
+        data["mapping"]["extra"]["message"]["content"]["parts"] = ["REVISED"]
+        self.save([data])
+        self.assertTrue(self.preview()["differences"][0]["branches_only"])
+        updated = self.sync()
+        self.assertEqual(updated["operations"], {"updated": 1})
+        self.assertEqual(
+            self.runcli("rollback", "--batch", updated["batch"], "--execute")[
+                "restored"
+            ],
+            1,
+        )
+        self.assertEqual(self.manifest()[0], row)
+        self.assertEqual(self.runcli("verify")["bad_files"], 0)

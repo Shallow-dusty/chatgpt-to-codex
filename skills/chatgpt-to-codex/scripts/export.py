@@ -529,6 +529,7 @@ class Export:
             try:
                 stats = Counter()
                 r = convert(c, ns, assets, group, stats)
+                r["namespace"] = ns
                 r["source_project"] = projects.get(r["source"]) or c.get(
                     "conversation_template_id"
                 )
